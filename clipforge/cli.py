@@ -1,0 +1,250 @@
+"""Command line: clipforge setup | doctor | start | replay | watchlist verify."""
+from __future__ import annotations
+
+import asyncio
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import typer
+
+from .config import ROOT, get_config
+from .util import ffmpeg as ff
+from .util.log import disable_console_quick_edit, setup_logging
+
+app = typer.Typer(add_completion=False, help="ClipForge: live stream clipper.")
+watchlist_app = typer.Typer(help="Priority list commands.")
+app.add_typer(watchlist_app, name="watchlist")
+
+ENV_KEYS = [
+    ("DEEPSEEK_API_KEY", "DeepSeek API key (titles and scoring)"),
+    ("TWITCH_CLIENT_ID", "Twitch app Client ID"),
+    ("TWITCH_CLIENT_SECRET", "Twitch app Client Secret"),
+    ("KICK_CLIENT_ID", "Kick app Client ID (Enter to skip)"),
+    ("KICK_CLIENT_SECRET", "Kick app Client Secret (Enter to skip)"),
+    ("DISCORD_BOT_TOKEN", "Discord bot token"),
+    ("DISCORD_APPROVAL_CHANNEL_ID", "Discord approval channel ID"),
+    ("DISCORD_OWNER_USER_ID", "Your Discord user ID"),
+]
+
+
+def _ok(flag: bool, required: bool = True) -> str:
+    if flag:
+        return typer.style("OK  ", fg="green")
+    return typer.style("FAIL", fg="red") if required else typer.style("skip", fg="yellow")
+
+
+def run_checks() -> bool:
+    """Print a line per requirement. Returns True when the must-haves pass."""
+    cfg = get_config()
+    env = cfg.env
+    must: list[bool] = []
+
+    def line(ok: bool, text: str, fix: str = "", required: bool = True) -> None:
+        if required:
+            must.append(ok)
+        typer.echo(f"[{_ok(ok, required)}] {text}" + (f"\n        fix: {fix}" if fix and not ok else ""))
+
+    line(sys.version_info >= (3, 11), f"Python {platform.python_version()}", "install Python 3.11 or newer")
+    line(ff.have("ffmpeg") and ff.have("ffprobe"), "ffmpeg and ffprobe on PATH",
+         "run: winget install Gyan.FFmpeg   then open a new terminal")
+    if ff.have("ffmpeg"):
+        line(ff.nvenc_works(), "GPU encoding (h264_nvenc)",
+             "update the NVIDIA driver; clips still render on the CPU, slower", required=False)
+        line(ff.cuda_decode_works(), "GPU decoding (-hwaccel cuda)",
+             "update the NVIDIA driver; renders decode on the CPU instead, slower", required=False)
+    line(ff.have("streamlink"), "streamlink", "pip install streamlink")
+    line(ff.have("yt-dlp"), "yt-dlp (YouTube live status)", "pip install yt-dlp", required=False)
+    try:
+        import faster_whisper  # noqa: F401
+        whisper = True
+    except ImportError:
+        whisper = False
+    try:
+        import cv2
+        faces = hasattr(cv2, "CascadeClassifier")
+    except ImportError:
+        faces = False
+    line(faces, "face detection (OpenCV 4)", 'pip install "opencv-python-headless<5"', required=False)
+    line(whisper, "faster-whisper (captions)", 'pip install -e ".[transcribe]"', required=False)
+    if shutil.which("nvidia-smi"):
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used",
+                              "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
+        typer.echo(f"       GPU: {out}")
+    typer.echo(f"       hardware profile: {cfg.settings.hardware_profile} "
+               f"(channels: {cfg.settings.workers.max_concurrent_channels}, "
+               f"whisper: {cfg.settings.transcribe.model_gpu})")
+    line(bool(env.get("DEEPSEEK_API_KEY")), "DEEPSEEK_API_KEY set",
+         "run: clipforge setup  (without it, titles come from a template)", required=False)
+    line(bool(env.get("TWITCH_CLIENT_ID") and env.get("TWITCH_CLIENT_SECRET")), "Twitch app keys set",
+         "see docs/INSTALL.md (Twitch); Twitch streamers and discovery are skipped without it",
+         required=False)
+    line(bool(env.get("KICK_CLIENT_ID") and env.get("KICK_CLIENT_SECRET")), "Kick app keys set",
+         "see docs/INSTALL.md (Kick); Kick streamers are skipped without it", required=False)
+    line(bool(env.get("DISCORD_BOT_TOKEN") and env.get("DISCORD_APPROVAL_CHANNEL_ID")
+              and env.get("DISCORD_OWNER_USER_ID")), "Discord bot settings",
+         "see docs/INSTALL.md (Discord); without it, review clips in the dashboard", required=False)
+    free_gb = shutil.disk_usage(ROOT).free / 1e9
+    line(free_gb > cfg.settings.storage.min_free_gb_alert, f"disk space: {free_gb:.0f} GB free",
+         "free up space or lower storage.min_free_gb_alert", required=False)
+    return all(must)
+
+
+@app.command()
+def doctor() -> None:
+    """Check that everything ClipForge needs is installed and configured."""
+    ok = run_checks()
+    typer.echo("\nAll required checks passed. 'skip' lines are optional features." if ok
+               else "\nFix the FAIL lines above, then run this again.")
+    raise typer.Exit(0 if ok else 1)
+
+
+@app.command()
+def setup() -> None:
+    """First-run setup: install ffmpeg if missing and write the .env file."""
+    if not ff.have("ffmpeg") and platform.system() == "Windows" and shutil.which("winget"):
+        if typer.confirm("ffmpeg is not installed. Install it now with winget?", default=True):
+            subprocess.run(["winget", "install", "--id", "Gyan.FFmpeg", "-e",
+                            "--accept-source-agreements", "--accept-package-agreements"])
+            typer.echo("ffmpeg installed. Close this terminal, open a new one and run `clipforge setup` again.")
+            raise typer.Exit()
+
+    env_path = ROOT / ".env"
+    current = dict(get_config().env)
+    typer.echo("Enter each value (see docs/INSTALL.md). Press Enter to keep the current one.\n")
+    for key, label in ENV_KEYS:
+        shown = "set" if current.get(key) else "empty"
+        value = typer.prompt(f"{label} [{shown}]", default="", show_default=False).strip()
+        if value:
+            current[key] = value
+    current.setdefault("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    env_path.write_text("".join(f"{k}={v}\n" for k, v in current.items()), encoding="utf-8")
+    typer.echo(f"\nSaved {env_path}\n")
+    get_config.cache_clear()
+    run_checks()
+
+
+@app.command()
+def start() -> None:
+    """Start watching streams and making clips. Stop with Ctrl+C."""
+    cfg = get_config()
+    disable_console_quick_edit()
+    setup_logging(cfg.path("logs"))
+    from .supervisor import Supervisor
+
+    try:
+        asyncio.run(Supervisor(cfg).run())
+    except KeyboardInterrupt:
+        typer.echo("Stopped.")
+
+
+@app.command()
+def replay(
+    source: str = typer.Argument(..., help="A video file, or a VOD URL to download with yt-dlp."),
+    streamer: str = typer.Option("Streamer", help="Name used in titles."),
+    chat: Path = typer.Option(None, help="Chat log (TwitchDownloader JSON)."),
+    top: int = typer.Option(8, help="How many clips to make."),
+    category: str = typer.Option("", help="Game or category, e.g. 'Grand Theft Auto VI'."),
+    force: bool = typer.Option(False, help="Render every detected moment, even low scores."),
+) -> None:
+    """Clip a recorded video with the same pipeline as live mode."""
+    cfg = get_config()
+    setup_logging(cfg.path("logs"))
+    from .db import Database
+    from .replay import replay_file
+
+    if source.startswith(("http://", "https://")):
+        out = cfg.path("vods", "%(id)s.%(ext)s")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        typer.echo("Downloading the VOD...")
+        proc = subprocess.run(["yt-dlp", "-f", "best[height<=1080]", "-o", str(out), "--print",
+                               "after_move:filepath", source], capture_output=True, text=True)
+        if proc.returncode != 0:
+            typer.echo(proc.stderr[-800:])
+            raise typer.Exit(1)
+        video = Path(proc.stdout.strip().splitlines()[-1])
+    else:
+        video = Path(source)
+        if not video.exists():
+            typer.echo(f"File not found: {video}")
+            raise typer.Exit(1)
+
+    db = Database(cfg.path("clipforge.db"))
+    clips = asyncio.run(replay_file(video, cfg, db, streamer=streamer, chat_path=chat, top=top,
+                                    category=category, force=force))
+    typer.echo(f"\n{len(clips)} clips made:")
+    for clip in clips:
+        typer.echo(f"  [{clip['score']:.0f}] {clip['title']}\n        {clip['file_path']}")
+
+
+@app.command("youtube-connect")
+def youtube_connect() -> None:
+    """Log in to YouTube once so approved clips upload automatically."""
+    from . import youtube
+
+    try:
+        youtube.connect()
+    except FileNotFoundError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1)
+    typer.echo("YouTube connected. Approved clips will now upload.")
+
+
+@app.command()
+def longcut(streamer: str = typer.Argument(..., help="Streamer name, as in the watchlist.")) -> None:
+    """Join a streamer's best clips from the last 24 hours into a 61 to 90 second video."""
+    cfg = get_config()
+    setup_logging(cfg.path("logs"))
+    from .db import Database
+    from .longcut import build_longcut
+
+    clip = build_longcut(streamer, cfg, Database(cfg.path("clipforge.db")))
+    typer.echo(f"Made: {clip['title']}\n  {clip['file_path']}" if clip
+               else "Not enough clips for a 61 second cut.")
+
+
+@watchlist_app.command("verify")
+def watchlist_verify() -> None:
+    """Check every priority-list handle exists and show who is live."""
+    cfg = get_config()
+    from .watch.live import LiveWatcher
+    from .watch.platforms import youtube_status
+
+    async def run() -> None:
+        watcher = LiveWatcher(cfg)
+        twitch_handles = [c.handle for s in cfg.watchlist for c in s.channels if c.platform == "twitch"]
+        kick_handles = [c.handle for s in cfg.watchlist for c in s.channels if c.platform == "kick"]
+        users, live, kick = {}, {}, {}
+        if watcher.twitch.configured and twitch_handles:
+            users = await watcher.twitch.users(twitch_handles)
+            live = await watcher.twitch.streams_by_login(twitch_handles)
+        if watcher.kick.configured and kick_handles:
+            try:
+                kick = await watcher.kick.channel_status(kick_handles)
+            except Exception as exc:
+                typer.echo(f"Kick check failed: {exc}")
+        typer.echo(f"{'Streamer':<14}{'Platform':<10}{'Handle':<16}{'Found':<8}Live")
+        for s in cfg.watchlist:
+            for c in s.channels:
+                h = c.handle.lower()
+                if c.platform == "twitch":
+                    found = "yes" if h in users else ("?" if not watcher.twitch.configured else "NO")
+                    is_live = "LIVE: " + live[h].get("game_name", "") if h in live else "-"
+                elif c.platform == "kick":
+                    found = "yes" if h in kick else ("?" if not watcher.kick.configured else "NO")
+                    is_live = "LIVE: " + kick[h]["category"] if kick.get(h, {}).get("is_live") else "-"
+                else:
+                    info = await youtube_status(c.handle)
+                    found = "?"
+                    is_live = "LIVE: " + info.get("title", "")[:40] if info.get("is_live") else "-"
+                typer.echo(f"{s.name:<14}{c.platform:<10}{c.handle:<16}{found:<8}{is_live}")
+        typer.echo("\n'?' means it could not be checked (keys missing, or YouTube, which is only "
+                   "checked for live status). 'NO' means the handle was not found: fix config/watchlist.yaml.")
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    app()

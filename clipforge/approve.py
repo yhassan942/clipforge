@@ -1,0 +1,278 @@
+"""The Discord bot: every finished clip is posted to a private channel with
+Approve / Trim / Layout / Reject buttons, so the owner can decide from a phone.
+
+Nothing is ever published without a tap here: approval is what creates the
+posting bundle.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import discord
+
+from .config import Config
+from .db import Database
+from .pipeline.process import rerender
+from .render.render import LAYOUTS
+from .util.log import get_logger
+
+if TYPE_CHECKING:
+    from .supervisor import Supervisor
+
+# Not named "discord": that name belongs to the discord.py library, whose logs are muted.
+log = get_logger("bot")
+
+
+def clip_embed(clip: dict) -> discord.Embed:
+    age = int(time.time() - (clip.get("moment_ts") or time.time()))
+    flags = clip.get("quality_flags") or []
+    embed = discord.Embed(title=clip["title"][:250],
+                          color=0xE6B800 if flags else 0x2ECC71)
+    embed.add_field(name="Streamer", value=f"{clip['streamer']} ({clip['platform']})")
+    embed.add_field(name="Score", value=f"{clip['score']:.0f} · {clip.get('clip_type') or 'other'}")
+    pieces = clip.get("edit") or []
+    length = sum(p["src_b"] - p["src_a"] for p in pieces) if pieces else clip["end_s"] - clip["start_s"]
+    edits = []
+    if any(p.get("source") == "cold" for p in pieces):
+        edits.append("cold open")
+    main = [p for p in pieces if p.get("source") == "main"]
+    cuts = sum(1 for a, b in zip(main, main[1:]) if b["src_a"] > a["src_b"] + 0.01)
+    if cuts > 0:
+        edits.append(f"{cuts} jump cut{'s' if cuts > 1 else ''}")
+    embed.add_field(name="Moment", value=f"{age // 60}m {age % 60}s ago · {length:.0f}s · {clip['layout']}"
+                    + (f" · {', '.join(edits)}" if edits else ""))
+    if clip.get("what_happens"):
+        embed.add_field(name="What happens", value=clip["what_happens"][:1000], inline=False)
+    if clip.get("signals"):
+        embed.add_field(name="Why it was picked", value="\n".join(clip["signals"])[:1000], inline=False)
+    embed.add_field(name="Hook", value=clip.get("hook_text") or "-", inline=False)
+    embed.add_field(name="Hashtags", value=" ".join(clip.get("hashtags") or []) or "-", inline=False)
+    if flags:
+        embed.add_field(name="Quality notes", value=", ".join(flags), inline=False)
+    embed.set_footer(text=f"clip {clip['id']} · {clip.get('reason') or ''}"[:2000])
+    return embed
+
+
+class ClipView(discord.ui.View):
+    """The buttons under one clip. Only the owner's presses count."""
+
+    def __init__(self, bot: "ApprovalBot", clip_id: int):
+        super().__init__(timeout=bot.cfg.settings.approval.expire_minutes * 60)
+        self.bot = bot
+        self.clip_id = clip_id
+        self.message: discord.Message | None = None
+        clip = bot.db.get("clips", clip_id) or {}
+        if clip.get("kind") == "longcut":
+            # A long cut is built from finished clips, so it cannot be re-trimmed.
+            for item in list(self.children):
+                if getattr(item, "label", "") not in ("Approve", "Reject"):
+                    self.remove_item(item)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.bot.owner_id:
+            await interaction.response.send_message("Only the owner can do that.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        clip = self.bot.db.get("clips", self.clip_id)
+        if clip and clip["approval_status"] == "pending":
+            self.bot.db.update("clips", self.clip_id, approval_status="expired")
+        await self._finish("Expired")
+
+    async def _finish(self, label: str) -> None:
+        self.bot.views.pop(self.clip_id, None)
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(content=f"**{label}**", view=self)
+            except discord.HTTPException:
+                pass
+        self.stop()
+
+    async def _rerender(self, interaction: discord.Interaction, **changes) -> None:
+        await interaction.response.defer()
+        clip = self.bot.db.get("clips", self.clip_id)
+        try:
+            clip = await rerender(clip, self.bot.cfg, self.bot.db, **changes)
+        except Exception as exc:
+            await interaction.followup.send(f"Re-render failed: {exc}", ephemeral=True)
+            return
+        if self.message:
+            await self.message.edit(embed=clip_embed(clip),
+                                    attachments=[discord.File(clip["preview_path"])], view=self)
+
+    @discord.ui.button(label="Approve", style=discord.ButtonStyle.success, emoji="✅")
+    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.defer()
+        if not await self.bot.supervisor.approve_clip(self.clip_id, str(interaction.user.id)):
+            await interaction.followup.send("That clip was already handled.", ephemeral=True)
+
+    @discord.ui.button(label="Start -3s", style=discord.ButtonStyle.secondary)
+    async def start_earlier(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._rerender(interaction, start_delta=-3)
+
+    @discord.ui.button(label="Start +3s", style=discord.ButtonStyle.secondary)
+    async def start_later(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._rerender(interaction, start_delta=3)
+
+    @discord.ui.button(label="End -3s", style=discord.ButtonStyle.secondary)
+    async def end_earlier(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._rerender(interaction, end_delta=-3)
+
+    @discord.ui.button(label="End +3s", style=discord.ButtonStyle.secondary)
+    async def end_later(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._rerender(interaction, end_delta=3)
+
+    @discord.ui.button(label="Layout", style=discord.ButtonStyle.secondary, emoji="🔁", row=1)
+    async def layout(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        clip = self.bot.db.get("clips", self.clip_id)
+        nxt = LAYOUTS[(LAYOUTS.index(clip["layout"]) + 1) % len(LAYOUTS)]
+        await self._rerender(interaction, layout=nxt)
+
+    @discord.ui.button(label="Reject", style=discord.ButtonStyle.danger, emoji="❌", row=1)
+    async def reject(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        # Ask why in one more tap. The reason is fed back to the AI editor,
+        # which is how it learns what this channel does not want.
+        await interaction.response.send_message("Why reject it?", view=RejectView(self), ephemeral=True)
+
+    @discord.ui.button(label="Title", style=discord.ButtonStyle.secondary, emoji="✏️", row=1)
+    async def edit_title(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(TitleModal(self))
+
+
+REJECT_REASONS = ["boring, nothing happens", "no payoff", "needs context to understand",
+                  "cut starts or ends wrong", "duplicate of another clip", "just chat hype (subs, raid)",
+                  "bad layout or video", "other"]
+
+
+class RejectView(discord.ui.View):
+    def __init__(self, clip_view: ClipView):
+        super().__init__(timeout=120)
+        self.clip_view = clip_view
+        select = discord.ui.Select(placeholder="Pick a reason",
+                                   options=[discord.SelectOption(label=r) for r in REJECT_REASONS])
+        select.callback = self.chosen
+        self.select = select
+        self.add_item(select)
+
+    async def chosen(self, interaction: discord.Interaction) -> None:
+        reason = self.select.values[0]
+        await self.clip_view.bot.supervisor.reject_clip(self.clip_view.clip_id, reason)
+        await interaction.response.edit_message(content=f"Rejected: {reason}", view=None)
+
+
+class TitleModal(discord.ui.Modal, title="Edit title and hook"):
+    """A pop-up form to change the title and the on-screen hook. Changing the
+    hook re-renders the clip, since the hook is burned into the video."""
+
+    def __init__(self, view: ClipView):
+        super().__init__()
+        self.view = view
+        clip = view.bot.db.get("clips", view.clip_id)
+        self.new_title = discord.ui.TextInput(label="Title", default=clip["title"][:100], max_length=100)
+        self.new_hook = discord.ui.TextInput(label="Hook (max 7 words, blank for none)", required=False,
+                                             default=clip.get("hook_text") or "", max_length=60)
+        self.add_item(self.new_title)
+        self.add_item(self.new_hook)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        clip = self.view.bot.db.get("clips", self.view.clip_id)
+        hook = " ".join(str(self.new_hook.value).split()[:7])
+        title = str(self.new_title.value).strip() or clip["title"]
+        if hook != (clip.get("hook_text") or "") and clip.get("kind") != "longcut":
+            await self.view._rerender(interaction, hook_text=hook, title=title)
+            return
+        self.view.bot.db.update("clips", clip["id"], title=title)
+        await interaction.response.edit_message(embed=clip_embed(self.view.bot.db.get("clips", clip["id"])))
+
+
+class ApprovalBot(discord.Client):
+    def __init__(self, cfg: Config, db: Database, supervisor: "Supervisor | None" = None):
+        intents = discord.Intents.default()
+        # Needed to read "!clip" style commands. Turn on "Message Content
+        # Intent" for the bot in the Discord developer portal (docs/INSTALL.md, Discord).
+        intents.message_content = True
+        super().__init__(intents=intents)
+        self.cfg = cfg
+        self.db = db
+        self.supervisor = supervisor
+        self.channel_id = int(cfg.env.get("DISCORD_APPROVAL_CHANNEL_ID") or 0)
+        self.owner_id = int(cfg.env.get("DISCORD_OWNER_USER_ID") or 0)
+        self.ready = asyncio.Event()
+        self.views: dict[int, ClipView] = {}
+        # Without Discord settings the bot is off and clips are only saved to disk.
+        self.enabled = bool(cfg.env.get("DISCORD_BOT_TOKEN") and self.channel_id and self.owner_id)
+
+    async def on_ready(self) -> None:
+        log.info("discord bot logged in as %s", self.user)
+        self.ready.set()
+
+    async def _channel(self):
+        return self.get_channel(self.channel_id) or await self.fetch_channel(self.channel_id)
+
+    async def post_clip(self, clip: dict) -> None:
+        if not self.enabled:
+            log.info("clip saved (Discord off): %s", clip["file_path"])
+            return
+        await self.ready.wait()
+        view = ClipView(self, clip["id"])
+        tier1 = clip["score"] >= 85
+        content = f"<@{self.owner_id}> new clip" if tier1 else "New clip"
+        channel = await self._channel()
+        message = await channel.send(content=content, embed=clip_embed(clip),
+                                     file=discord.File(clip["preview_path"]), view=view,
+                                     silent=not tier1)
+        view.message = message
+        self.views[clip["id"]] = view
+        self.db.update("clips", clip["id"], discord_message_id=str(message.id))
+
+    async def mark(self, clip_id: int, label: str) -> None:
+        """Disable a clip's buttons after it was approved or rejected anywhere."""
+        view = self.views.get(clip_id)
+        if view:
+            await view._finish(label)
+
+    async def send_bundle(self, clip: dict, bundle: dict, youtube_url: str | None) -> None:
+        """DM the owner the file and caption to post by hand."""
+        if not self.enabled:
+            return
+        todo = "TikTok, Instagram, Facebook and X" if youtube_url else "YouTube, TikTok, Instagram, Facebook and X"
+        head = f"**Post this to {todo}** (clip {clip['id']})."
+        if youtube_url:
+            head += f"\nYouTube: {youtube_url}"
+        owner = self.get_user(self.owner_id) or await self.fetch_user(self.owner_id)
+        await owner.send(content=f"{head}\nCaption:\n```\n{bundle['caption'][:1700]}\n```",
+                         file=discord.File(bundle["phone_video"], filename="clip.mp4"))
+
+    async def notify(self, text: str) -> None:
+        if not self.enabled:
+            log.info("%s", text)
+            return
+        try:
+            await self.ready.wait()
+            await (await self._channel()).send(text[:1900])
+        except Exception as exc:
+            log.warning("discord notify failed: %s", exc)
+
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.id != self.owner_id or not message.content.startswith("!"):
+            return
+        if self.supervisor is None:
+            return
+        command, _, arg = message.content[1:].partition(" ")
+        reply = await self.supervisor.handle_command(command.lower(), arg.strip())
+        if reply:
+            await message.channel.send(reply[:1900])
+
+
+async def run_bot(bot: ApprovalBot) -> None:
+    token = bot.cfg.env.get("DISCORD_BOT_TOKEN", "")
+    if not bot.enabled:
+        log.warning("Discord is not configured; clips will only be saved to disk")
+        return
+    await bot.start(token)

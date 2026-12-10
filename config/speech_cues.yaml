@@ -1,0 +1,50 @@
+# Things a streamer says when something clip-worthy just happened.
+# Matched against the live transcript, lowercase, whole words.
+
+# Asking for a clip is strong evidence on its own.
+clip_requests:
+  - clip that
+  - clip it
+  - clip this
+  - somebody clip
+  - someone clip
+  - chat clip
+  - clip clip
+  - clip the last
+  - that's a clip
+  - thats a clip
+
+# Reactions count as one signal. "bro", "dude", "nah", "holy" and "yo" only
+# count when said on their own, not mid-sentence.
+reactions:
+  - no way
+  - bro what
+  - wait what
+  - yo what
+  - what the
+  - what was that
+  - what just happened
+  - did you see that
+  - oh my god
+  - oh my gosh
+  - are you serious
+  - are you kidding
+  - no no no
+  - oh no
+  - i'm crying
+  - im crying
+  - i'm dead
+  - im dead
+  - i can't
+  - i cant
+  - let's go
+  - lets go
+  - haha
+  - hahaha
+  - laughs
+  - laughing
+  - screams
+  - holy
+  - bro
+  - dude
+  - nah

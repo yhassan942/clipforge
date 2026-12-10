@@ -1,0 +1,96 @@
+# All tunables. hardware_profile fills in the GPU-dependent values (see
+# clipforge/config.py); anything written here wins over the profile.
+hardware_profile: auto           # auto (from VRAM) | gpu-small | gpu-8gb | gpu-16gb | gpu-24gb | cpu
+
+buffer:
+  segment_seconds: 10
+  ring_segments: 90              # 15 minutes
+  disk_dir: data/buffers
+  max_height: 1080               # never record above 1080p
+
+detection:
+  baseline_window_s: 300
+  weights: {chat: 0.5, audio: 0.3, motion: 0.2}
+  default_threshold: 3.0
+  settle_seconds: 6
+  cooldown_seconds: 90
+  min_session_age_s: 120
+  max_triggers_per_hour: 6       # used by auto-calibration
+  min_reaction_share: 0.25       # a chat-only spike needs this share of laughing/shocked messages
+  min_gap_seconds: 60            # never clip the same stream twice within this window
+
+clip:
+  pre_roll_s: 45                 # footage before the peak given to the editor to find the setup
+  post_roll_s: 12
+  min_len_s: 8
+  max_len_s: 55
+  target_len_s: 25
+
+signals:                         # what counts as evidence. Chat speed alone never does.
+  viewer_clips: true             # watch for clips viewers make on Twitch
+  viewer_clip_poll_s: 30
+  viewer_clip_consensus: 2       # 2+ viewer clips close together = strong evidence on its own
+  evidence_wait_s: 25            # wait after a peak so reactions and viewer clips can land
+  min_signals: 2                 # otherwise this many independent signals must agree
+  live_transcript: true          # hear the streamer react ("clip that", "no way", laughing)
+  voice_z: 2.5
+  chat_z: 2.0
+  motion_z: 4.0
+
+edit:
+  jump_cuts: true                # cut dead air
+  cold_open: true                # flash the payoff in the first second
+  zoom_on_payoff: true
+  min_pause_s: 0.6
+  max_removed_share: 0.4
+
+pipeline:
+  max_job_age_minutes: 15        # stale moments are skipped and reported, never silently
+  job_timeout_s: 300
+  thread_pool: 48
+
+transcribe:
+  model_gpu: large-v3-turbo
+  compute_type_gpu: int8_float16
+  fallback_model_gpu: distil-large-v3
+  model_cpu: small
+  language: auto
+
+rank:
+  provider: deepseek
+  model: deepseek-flash          # checked against GET /models at startup
+  temperature: 0.7
+  max_tokens: 1400
+  min_score_to_render: 72        # the AI editor's score needed to make a clip (raise to be pickier)
+  timeout_s: 20
+  daily_cost_cap_usd: 3.00
+  send_frames: true              # the editor sees 8 stills, not just the transcript
+
+render:
+  width: 1080
+  height: 1920
+  max_fps: 60                    # match the source, capped here
+  encoder: auto                  # auto = h264_nvenc when it works, else libx264
+  cq: 21
+  loudness_lufs: -14
+  preview_width: 720             # Discord preview: 720x1280 at 30 fps
+  preview_max_mb: 8
+  caption_font: "Arial Black"    # any installed font; ships with Windows (Linux/macOS: see docs/INSTALL.md)
+  caption_highlight: "#FFE600"
+  censor: none
+
+workers: {}                      # set by the profile; override here, e.g.
+#  max_concurrent_channels: 6    # streams recorded at once
+
+storage:
+  data_dir: data
+  max_total_gb: 100              # ClipForge's own data; oldest clips are deleted past this
+  min_free_gb_alert: 20          # warn when the disk gets this full
+
+approval:
+  expire_minutes: 45
+
+publish:
+  youtube_auto: true             # upload approved clips once `clipforge youtube-connect` is done
+  youtube_privacy: public        # unaudited API projects are forced to private by YouTube
+  dashboard_port: 8000

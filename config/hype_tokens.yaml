@@ -1,0 +1,26 @@
+# Chat tokens that signal a big moment, with a weight each. Edit freely.
+# Matching is case-insensitive and repeated letters are collapsed ("NOOOO" = "NO").
+KEKW: 1.0
+LUL: 1.0
+OMEGALUL: 1.5
+LMAO: 1.0
+LMFAO: 1.2
+"😭": 1.0
+"💀": 1.0
+W: 0.6
+L: 0.4
+NAH: 0.8
+"NO WAY": 1.5
+BRO: 0.5
+"?": 0.6
+CLIP: 2.0
+"CLIP IT": 2.5
+CLIPPED: 2.0
+HOLY: 1.2
+OMG: 1.2
+POGCHAMP: 1.0
+POG: 1.0
+MONKAS: 0.8
+AWARE: 0.6
+ICANT: 1.2
+WTF: 1.2

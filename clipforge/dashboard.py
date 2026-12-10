@@ -1,0 +1,135 @@
+"""A small local web page at http://127.0.0.1:8000 showing what ClipForge is
+doing: watched streams, the approval queue, posted clips and health.
+
+It binds to 127.0.0.1 only, so nothing outside this machine can reach it. The page
+is one HTML file that polls /api/status every 3 seconds; no build step.
+"""
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+
+from .config import ROOT
+
+if TYPE_CHECKING:
+    from .supervisor import Supervisor
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>ClipForge</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font-family:Segoe UI,system-ui,sans-serif;background:#14161a;color:#e6e6e6;margin:0;padding:20px}
+h1{font-size:20px;margin:0 0 4px} h2{font-size:15px;margin:26px 0 8px;color:#9aa4b2;text-transform:uppercase;letter-spacing:.05em}
+table{border-collapse:collapse;width:100%} td,th{padding:7px 10px;text-align:left;border-bottom:1px solid #262a31;font-size:14px}
+th{color:#9aa4b2;font-weight:600}
+.bar{height:8px;background:#262a31;border-radius:4px;width:160px;position:relative}
+.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:#3fb950}
+.bar b{position:absolute;top:-3px;bottom:-3px;width:2px;background:#f0b429}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.card{background:#1c1f25;border-radius:10px;padding:10px} .card video{width:100%;border-radius:6px;background:#000}
+.card p{margin:6px 0;font-size:13px} .muted{color:#9aa4b2}
+button{background:#2b3038;color:#e6e6e6;border:0;border-radius:6px;padding:6px 10px;cursor:pointer;font-size:13px;margin-right:4px}
+button.ok{background:#238636} button.no{background:#8b2c2c} .flag{color:#f0b429}
+</style></head><body>
+<h1>ClipForge</h1><div class="muted" id="health" style="white-space:pre-line">loading…</div>
+<h2>Live</h2><table><thead><tr><th>Streamer</th><th>Platform</th><th>Viewers</th><th>Hype / threshold</th><th>Chat msgs</th><th>Buffer</th><th></th></tr></thead><tbody id="live"></tbody></table>
+<h2>Waiting for approval</h2><div class="cards" id="pending"></div>
+<h2>Recent</h2><table><thead><tr><th>Clip</th><th>Streamer</th><th>Score</th><th>Status</th><th>Ready after</th><th>File</th></tr></thead><tbody id="recent"></tbody></table>
+<script>
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let pendingSig='';
+async function act(url){await fetch(url,{method:'POST'});tick();}
+async function tick(){
+  let d; try{d=await (await fetch('/api/status')).json();}catch(e){document.getElementById('health').textContent='ClipForge is not responding';return;}
+  const h=d.health;
+  document.getElementById('health').textContent=`profile ${h.profile} · queue ${h.queue} · disk ${h.free_gb} GB free · LLM today $${h.llm_cost} · ${h.paused?'PAUSED':'running'}\n${h.pipeline}`;
+  document.getElementById('live').innerHTML=d.sessions.map(s=>{
+    const max=Math.max(s.threshold*2,1), w=Math.min(100,s.hype/max*100), t=Math.min(100,s.threshold/max*100);
+    return `<tr><td>${esc(s.streamer)}${s.discovered?' <span class="muted">(discovered)</span>':''}</td><td>${esc(s.platform)}</td><td>${s.viewers.toLocaleString()}</td>
+    <td><div class="bar"><i style="width:${w}%"></i><b style="left:${t}%"></b></div> <span class="muted">${s.hype.toFixed(1)} / ${s.threshold.toFixed(1)}</span></td>
+    <td>${s.chat_messages}</td><td>${s.segments} seg${s.restarts?` · ${s.restarts} restarts`:''}</td>
+    <td><button onclick="act('/api/sessions/${encodeURIComponent(s.key)}/clip')">Clip now</button></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">No streams being watched.</td></tr>';
+  const sig=d.pending.map(c=>c.id+':'+c.start_s+':'+c.end_s+':'+c.layout).join(',');
+  if(sig!==pendingSig){pendingSig=sig;
+    document.getElementById('pending').innerHTML=d.pending.map(c=>`<div class="card"><video controls preload="metadata" src="/preview/${c.id}?v=${c.start_s}-${c.end_s}-${c.layout}"></video>
+    <p><b>${esc(c.title)}</b></p><p class="muted">${esc(c.streamer)} · score ${Math.round(c.score)} · ${Math.round(c.end_s-c.start_s)}s · ${esc(c.layout)}</p>
+    ${c.flags.length?`<p class="flag">${esc(c.flags.join(', '))}</p>`:''}
+    <button class="ok" onclick="act('/api/clips/${c.id}/approve')">Approve</button><button class="no" onclick="act('/api/clips/${c.id}/reject')">Reject</button></div>`).join('')||'<span class="muted">Nothing waiting.</span>';}
+  document.getElementById('recent').innerHTML=d.recent.map(c=>`<tr><td>${esc(c.title)}</td><td>${esc(c.streamer)}</td><td>${Math.round(c.score)}</td><td>${esc(c.status)}</td><td>${c.ready_s??'-'}s</td><td class="muted">${esc(c.file)}</td></tr>`).join('');
+}
+tick();setInterval(tick,3000);
+</script></body></html>"""
+
+
+def create_app(sup: "Supervisor") -> FastAPI:
+    app = FastAPI(title="ClipForge", docs_url=None, redoc_url=None)
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> str:
+        return PAGE
+
+    @app.get("/api/status")
+    def status() -> dict:
+        sessions = [{
+            "key": s.status.key, "streamer": s.status.streamer, "platform": s.status.platform,
+            "viewers": s.status.viewers, "discovered": s.status.discovered, "hype": round(s.last_hype, 2),
+            "threshold": round(s.detector.threshold, 2), "chat_messages": s.chat_messages,
+            "segments": len(s.recorder.ring.segments), "restarts": s.recorder.restarts,
+            "minutes": round((time.time() - s.started) / 60),
+        } for s in sup.sessions.values()]
+        pending = sup.db.query("SELECT * FROM clips WHERE approval_status = 'pending' ORDER BY id DESC LIMIT 30")
+        recent = sup.db.query("SELECT * FROM clips WHERE approval_status != 'pending' ORDER BY id DESC LIMIT 40")
+        return {
+            "sessions": sessions,
+            "pending": [{"id": c["id"], "title": c["title"], "streamer": c["streamer"], "score": c["score"],
+                         "start_s": c["start_s"], "end_s": c["end_s"], "layout": c["layout"],
+                         "flags": c.get("quality_flags") or []} for c in pending],
+            "recent": [{"id": c["id"], "title": c["title"], "streamer": c["streamer"], "score": c["score"],
+                        "status": c["approval_status"], "file": c["file_path"],
+                        "ready_s": (c.get("timings") or {}).get("total_since_moment")} for c in recent],
+            "health": {"profile": sup.cfg.settings.hardware_profile, "queue": sup.queue.qsize(),
+                       "pipeline": sup.pipeline_summary(),
+                       "free_gb": round(shutil.disk_usage(ROOT).free / 1e9),
+                       "llm_cost": f"{sup.db.llm_cost_today():.3f}",
+                       "paused": bool(sup.sessions) and all(s.detector.paused for s in sup.sessions.values())},
+        }
+
+    @app.get("/preview/{clip_id}")
+    def preview(clip_id: int) -> FileResponse:
+        clip = sup.db.get("clips", clip_id)
+        if not clip or not Path(clip["preview_path"]).exists():
+            raise HTTPException(404)
+        return FileResponse(clip["preview_path"], media_type="video/mp4")
+
+    @app.post("/api/clips/{clip_id}/approve")
+    async def approve(clip_id: int) -> dict:
+        if not await sup.approve_clip(clip_id, "dashboard"):
+            raise HTTPException(409, "clip is not pending")
+        return {"ok": True}
+
+    @app.post("/api/clips/{clip_id}/reject")
+    async def reject(clip_id: int) -> dict:
+        if not await sup.reject_clip(clip_id):
+            raise HTTPException(409, "clip is not pending")
+        return {"ok": True}
+
+    @app.post("/api/sessions/{key}/clip")
+    async def clip_now(key: str) -> dict:
+        session = sup.sessions.get(key)
+        if not session:
+            raise HTTPException(404)
+        sup.spawn(session.manual_clip())
+        return {"ok": True}
+
+    return app
+
+
+async def serve(sup: "Supervisor", port: int) -> None:
+    import uvicorn
+
+    config = uvicorn.Config(create_app(sup), host="127.0.0.1", port=port, log_level="warning")
+    await uvicorn.Server(config).serve()

@@ -1,0 +1,12 @@
+# One line per category: the kinds of moments that do well. The AI editor
+# reads the matching line for every candidate. `default` covers the rest.
+"Just Chatting": "funny stories, heated arguments, shocking reactions, viral guests"
+"IRL": "public chaos, strangers' reactions, pranks, unexpected events"
+"Grand Theft Auto V": "chases, crashes, physics or glitch moments, funny NPCs, rage, absurd moments"
+"Grand Theft Auto VI": "chases, crashes, physics or glitch moments, funny NPCs, rage, absurd moments"
+"Fortnite": "clutch wins, cracked builds, funny deaths, rage"
+"Minecraft": "jump scares, deaths, griefing, chaotic multiplayer moments"
+"Valorant": "clutches, aces, whiffs, comms rage"
+"Counter-Strike": "clutches, aces, whiffs, comms rage"
+"Call of Duty: Warzone": "last-circle clutches, funny deaths, proximity chat"
+default: "clutch plays, fails, rage, glitches, funny moments"

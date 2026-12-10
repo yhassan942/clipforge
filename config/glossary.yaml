@@ -1,0 +1,7 @@
+# Fixes for names the transcriber gets wrong, applied to captions.
+# Left side is matched case-insensitively. Add your streamers' names here.
+"kai sinat": "Kai Cenat"
+"kai senat": "Kai Cenat"
+"i show speed": "IShowSpeed"
+"gta six": "GTA 6"
+"gta five": "GTA 5"

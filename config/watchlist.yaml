@@ -1,0 +1,39 @@
+# Streamers to watch first. Live ones get the recording slots before anything
+# auto-discovery finds: priority 1 before 2 before 3, then by viewer count.
+#
+#   name:            display name, used in titles and captions
+#   priority:        1 (highest) to 3
+#   channels:        one or more {platform, handle}; platform is twitch, kick or youtube.
+#                    A streamer live on several platforms at once is recorded once,
+#                    on whichever has more viewers.
+#   categories:      only clip them while streaming one of these ([] = anything)
+#   title_keywords:  YouTube has no category field; match the stream title instead
+#   blocked:         true = never record this channel
+#
+# These are examples. Replace them with your own, then run
+# `clipforge watchlist verify` to check every handle against the live platforms.
+
+- name: Kai Cenat
+  priority: 1
+  channels:
+    - {platform: twitch, handle: kaicenat}
+  categories: []
+
+- name: IShowSpeed
+  priority: 1
+  channels:
+    - {platform: youtube, handle: IShowSpeed}
+  title_keywords: []
+
+- name: xQc
+  priority: 2
+  channels:
+    - {platform: twitch, handle: xqc}
+    - {platform: kick, handle: xqc}
+  categories: []
+
+- name: CaseOh
+  priority: 2
+  channels:
+    - {platform: twitch, handle: caseoh_}
+  categories: ["Just Chatting", "Grand Theft Auto V"]   # only these categories

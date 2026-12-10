@@ -1,0 +1,304 @@
+"""Takes one detected moment from a raw snapshot to a finished clip.
+
+Order: transcribe -> pick the window -> quality check -> rank with the LLM ->
+choose layout -> render. Each stage's time is recorded so slow stages show up.
+The same function serves live streams and VOD replays.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..config import Config
+from ..db import Database
+from ..render.captions import build_ass
+from ..render.facecam import detect_facecam
+from ..render.framing import FULL, content_box, needs_full_view
+from ..render.edit import map_words, output_duration, pieces_from_json, plan_edit
+from ..render.render import choose_layout, render_clip
+from ..util import ffmpeg as ff
+from ..util.log import get_logger
+from .quality import FLAG_PENALTY, check_quality
+from .rank import RankContext, rank
+from .transcribe import Transcript, Word, transcribe
+from .window import refine_window
+
+log = get_logger("pipeline")
+
+
+@dataclass
+class MomentJob:
+    streamer: str
+    platform: str
+    handle: str
+    snapshot_path: Path
+    peak_offset_s: float
+    tier: int = 2
+    category: str = ""
+    stream_title: str = ""
+    hype_peak: float = 0.0
+    chat_z: float = 0.0
+    audio_z: float = 0.0
+    motion_z: float = 0.0
+    chat_sample: list[str] = field(default_factory=list)
+    moment_ts: float = field(default_factory=time.time)
+    moment_id: int | None = None
+    reason: str = "auto"
+    force: bool = False          # manual clips skip the minimum-score gate
+    signals: list[str] = field(default_factory=list)        # evidence lines, for the editor and Discord
+    signal_kinds: list[str] = field(default_factory=list)
+    strong: bool = False                                    # viewer consensus or "clip that"
+    viewer_titles: list[str] = field(default_factory=list)
+    context_lines: list[str] = field(default_factory=list)  # speech in the 2 minutes before the footage
+
+
+def snap_to_words(start: float | None, end: float | None, words: list[Word], snapshot_dur: float,
+                  min_len: float, max_len: float) -> tuple[float, float] | None:
+    """Turn the editor's start and end into a clean cut, or None if unusable.
+
+    The start moves to the beginning of the nearest word (so no word is
+    clipped) and the end to just after the word being spoken there.
+    """
+    if start is None or end is None:
+        return None
+    start, end = max(0.0, float(start)), min(snapshot_dur, float(end))
+    if end - start < 4:
+        return None
+    for word in words:
+        if word.start - 0.6 <= start <= word.end:
+            start = max(0.0, word.start - 0.12)
+            break
+    for word in reversed(words):
+        if word.start <= end <= word.end + 0.6:
+            end = min(snapshot_dur, word.end + 0.35)
+            break
+    if end - start < min_len:
+        # Too short to post: give the payoff room to breathe, then add setup.
+        end = min(snapshot_dur, end + min(1.5, min_len - (end - start)))
+        start = max(0.0, end - min_len)
+    if end - start > max_len:
+        start = end - max_len
+    return round(start, 2), round(end, 2)
+
+
+def taste_examples(db: Database, each: int = 6) -> list[str]:
+    """The owner's latest approvals and rejections, as lines for the prompt.
+    This is how the editor learns the house taste: every Approve and Reject
+    tap becomes an example for the next decisions."""
+    lines: list[str] = []
+    approved = db.query("SELECT what_happens FROM clips WHERE approval_status = 'approved' AND kind = 'short' "
+                        "AND what_happens != '' ORDER BY approved_at DESC LIMIT ?", (each,))
+    rejected = db.query("SELECT what_happens, reject_reason FROM clips WHERE approval_status = 'rejected' "
+                        "AND kind = 'short' AND what_happens != '' ORDER BY id DESC LIMIT ?", (each,))
+    lines += [f"APPROVED: {r['what_happens']}" for r in approved if r["what_happens"]]
+    lines += [f"REJECTED ({r['reject_reason'] or 'not good enough'}): {r['what_happens']}"
+              for r in rejected if r["what_happens"]]
+    return lines
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "clip"
+
+
+def frame_times(duration: float, peak: float) -> list[float]:
+    """Where to grab stills for the editor: 5 spread over the footage and 3
+    around the peak, skipping any within a second of another."""
+    wanted = [duration * f for f in (0.1, 0.3, 0.5, 0.7, 0.9)] + [peak - 2, peak, peak + 2]
+    out: list[float] = []
+    for t in sorted(min(max(0.2, t), max(0.2, duration - 0.3)) for t in wanted):
+        if all(abs(t - o) >= 1.0 for o in out):
+            out.append(round(t, 1))
+    return out
+
+
+async def build_edit(snapshot: Path, start: float, end: float, words: list[Word], payoff: float | None,
+                     cfg: Config) -> list:
+    """Plan jump cuts, cold open and zoom for [start, end]."""
+    e = cfg.settings.edit
+    quiet: list[tuple[float, float]] = []
+    if e.jump_cuts:
+        rel = await asyncio.to_thread(ff.quiet_intervals, snapshot, start=start, duration=end - start)
+        quiet = [(start + a, start + b) for a, b in rel]
+    return plan_edit(start, end, words, quiet, payoff, jump_cuts=e.jump_cuts, cold_open=e.cold_open,
+                     zoom=e.zoom_on_payoff, min_pause=e.min_pause_s, max_removed_share=e.max_removed_share,
+                     min_len=cfg.settings.clip.min_len_s)
+
+
+async def choose_framing(snapshot: Path, start: float, end: float, face, result) -> tuple:
+    """Where the real picture is, and whether the whole screen must show.
+    Returns (content box, full view?, who decided)."""
+    frames = await asyncio.to_thread(ff.gray_frames, snapshot, start=start, duration=end - start,
+                                     fps=1.0, size=(320, 180))
+    # Facecam layouts show the cam on its own, so a cam parked in a black bar
+    # does not count as picture there.
+    box = content_box(frames, ignore=face.box if face.kind == "box" else None)
+    if box != FULL:
+        log.info("cropping empty bars: picture is %.0f%% x %.0f%% of the frame", box[2] * 100, box[3] * 100)
+    framing = (getattr(result, "framing", "") or "").lower()
+    if getattr(result, "source", "") == "llm+frames" and framing in ("full", "center"):
+        return box, framing == "full", "editor"
+    return box, needs_full_view(frames, box, choose_layout(face)), "auto"
+
+
+def pick_payoff(result_payoff: float | None, peak: float, start: float, end: float) -> float | None:
+    """The editor's payoff when it falls inside the cut, else the detector peak."""
+    for t in (result_payoff, peak):
+        if t is not None and start + 0.5 < float(t) < end - 0.3:
+            return round(float(t), 2)
+    return None
+
+
+async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | None:
+    """Returns the saved clip row, or None when the clip scored too low to render."""
+    s = cfg.settings
+    timings: dict[str, float] = {}
+    info = await asyncio.to_thread(ff.probe, job.snapshot_path)
+    snapshot_dur = info["duration"]
+
+    t = time.time()
+    transcript: Transcript = await asyncio.to_thread(transcribe, job.snapshot_path)
+    timings["transcribe"] = round(time.time() - t, 2)
+
+    t = time.time()
+    # A first guess at the cut from pauses and sentence starts. The AI editor
+    # below usually replaces it; this is the fallback and the quality sample.
+    start, end, window_reason = refine_window(
+        job.peak_offset_s, snapshot_dur, transcript.words,
+        min_len=s.clip.min_len_s, max_len=s.clip.max_len_s, target_len=s.clip.target_len_s)
+    frames = await asyncio.to_thread(ff.gray_frames, job.snapshot_path, start=start, duration=end - start)
+    flags = check_quality(frames, transcript.words, start, end)
+    stills: list = []
+    stills_dir = job.snapshot_path.with_name(job.snapshot_path.stem + "_frames")
+    if s.rank.send_frames and cfg.env.get("DEEPSEEK_API_KEY"):
+        stills = await asyncio.to_thread(ff.grab_frames, job.snapshot_path,
+                                         frame_times(snapshot_dur, job.peak_offset_s), stills_dir)
+    timings["window_quality"] = round(time.time() - t, 2)
+
+    t = time.time()
+    ctx = RankContext(
+        streamer=job.streamer, platform=job.platform, tier=job.tier, category=job.category,
+        stream_title=job.stream_title, peak_offset_s=job.peak_offset_s, hype_peak=job.hype_peak,
+        chat_z=job.chat_z, audio_z=job.audio_z, motion_z=job.motion_z, start_s=start, end_s=end,
+        quality_flags=flags, words=transcript.words, chat_sample=job.chat_sample,
+        snapshot_dur=snapshot_dur, taste=taste_examples(db), frames=stills,
+        context_lines=job.context_lines, viewer_titles=job.viewer_titles, signals=job.signals,
+        strong=job.strong)
+    try:
+        result = await rank(ctx, cfg, db)
+    finally:
+        shutil.rmtree(stills_dir, ignore_errors=True)
+    timings["rank"] = round(time.time() - t, 2)
+
+    score = max(0.0, result.score - FLAG_PENALTY * len(flags))
+    rejected = result.verdict.lower() == "skip" or score < s.rank.min_score_to_render
+    if rejected and not job.force:
+        log.info("SKIP %s: score %.0f (%s) | %s | %s", job.streamer, score, result.verdict,
+                 result.what_happens or "-", result.reason)
+        if job.moment_id:
+            db.update("moments", job.moment_id, status="discarded")
+        return None
+    if not result.title:
+        result.title = f"{job.streamer} clip"
+
+    # Use the editor's cut when it is sane, snapped to whole words.
+    edited = snap_to_words(result.start_s, result.end_s, transcript.words, snapshot_dur,
+                           s.clip.min_len_s, s.clip.max_len_s)
+    if edited:
+        start, end = edited
+        window_reason = "editor's cut"
+    payoff = pick_payoff(result.payoff_s, job.peak_offset_s, start, end)
+
+    t = time.time()
+    plan = await build_edit(job.snapshot_path, start, end, transcript.words, payoff, cfg)
+    face = await asyncio.to_thread(detect_facecam, job.snapshot_path)
+    box, full_view, framing_by = await choose_framing(job.snapshot_path, start, end, face, result)
+    layout = choose_layout(face, full_view)
+    out_dir = cfg.path("clips", f"{_slug(job.handle)}_{int(job.moment_ts)}")
+    ass = build_ass(map_words(transcript.words, plan), clip_start=0.0, clip_end=output_duration(plan),
+                    layout=layout, hook_text=result.hook_text, context_text=result.context_text,
+                    font=s.render.caption_font, highlight=s.render.caption_highlight,
+                    censor=s.render.censor, glossary=cfg.glossary)
+    rendered = await asyncio.to_thread(
+        render_clip, job.snapshot_path, start, end, layout=layout, face=face, ass_text=ass,
+        out_path=out_dir / "clip.mp4", cfg=s.render, plan=plan, info=info, content=box)
+    timings["render"] = round(time.time() - t, 2)
+    timings["total_since_moment"] = round(time.time() - job.moment_ts, 1)
+
+    clip_id = db.insert(
+        "clips", moment_id=job.moment_id, streamer=job.streamer, platform=job.platform,
+        handle=job.handle, category=job.category, snapshot_path=str(job.snapshot_path),
+        start_s=start, end_s=end, layout=rendered.layout, file_path=str(rendered.path),
+        preview_path=str(rendered.preview_path), transcript_json=transcript.to_json(),
+        score=score, clip_type=result.category, title=result.title,
+        title_options_json=result.title_options, hook_text=result.hook_text,
+        context_text=result.context_text, what_happens=result.what_happens,
+        hashtags_json=result.hashtags, reason=f"{result.reason} [{window_reason}; {result.source}]",
+        quality_flags_json=flags, timings_json=timings, moment_ts=job.moment_ts,
+        payoff_s=payoff, edit_json=[p.to_dict() for p in plan], signals_json=job.signals,
+        content_box_json=list(box), framing=f"{'full' if full_view else 'center'} ({framing_by})")
+    if job.moment_id:
+        db.update("moments", job.moment_id, status="rendered")
+    log.info("clip %d ready: %s | score %.0f | %s | %.1fs after edits (%d pieces) | %.0fs after the moment",
+             clip_id, result.title, score, rendered.layout, rendered.duration, len(plan),
+             timings["total_since_moment"])
+    return db.get("clips", clip_id)
+
+
+async def rerender(clip: dict, cfg: Config, db: Database, *, start: float | None = None,
+                   end: float | None = None, layout: str | None = None,
+                   hook_text: str | None = None, title: str | None = None,
+                   start_delta: float = 0.0, end_delta: float = 0.0) -> dict:
+    """Render a clip again with a new trim, layout or hook (the Discord buttons).
+
+    One re-render per clip at a time: a second button press waits for the
+    first to finish, then works from its result.
+    """
+    lock = _rerender_locks.setdefault(clip["id"], asyncio.Lock())
+    async with lock:
+        clip = db.get("clips", clip["id"]) or clip
+        # Deltas apply to the clip as it is now, after any earlier press.
+        if start_delta:
+            start = min(clip["start_s"] + start_delta, clip["end_s"] - 5)
+        if end_delta:
+            end = max(clip["end_s"] + end_delta, clip["start_s"] + 5)
+        return await _rerender(clip, cfg, db, start=start, end=end, layout=layout,
+                               hook_text=hook_text, title=title)
+
+
+_rerender_locks: dict[int, asyncio.Lock] = {}
+
+
+async def _rerender(clip: dict, cfg: Config, db: Database, *, start: float | None = None,
+                    end: float | None = None, layout: str | None = None,
+                    hook_text: str | None = None, title: str | None = None) -> dict:
+    s = cfg.settings
+    snapshot = Path(clip["snapshot_path"])
+    info = await asyncio.to_thread(ff.probe, snapshot)
+    snapshot_dur = info["duration"]
+    start = max(0.0, clip["start_s"] if start is None else start)
+    end = min(snapshot_dur, clip["end_s"] if end is None else end)
+    words = [Word(w["w"], w["start"], w["end"]) for w in (clip.get("transcript") or [])]
+    face = await asyncio.to_thread(detect_facecam, snapshot)
+    layout = layout or clip["layout"]
+    hook = clip["hook_text"] if hook_text is None else hook_text
+    payoff = clip.get("payoff_s")
+    payoff = payoff if payoff is not None and start + 0.5 < payoff < end - 0.3 else None
+    if start == clip["start_s"] and end == clip["end_s"] and pieces_from_json(clip.get("edit")):
+        plan = pieces_from_json(clip.get("edit"))      # same trim: keep the same edit
+    else:
+        plan = await build_edit(snapshot, start, end, words, payoff, cfg)
+    ass = build_ass(map_words(words, plan), clip_start=0.0, clip_end=output_duration(plan), layout=layout,
+                    hook_text=hook, context_text=clip.get("context_text") or "",
+                    font=s.render.caption_font, highlight=s.render.caption_highlight,
+                    censor=s.render.censor, glossary=cfg.glossary)
+    box = tuple(clip["content_box"]) if clip.get("content_box") else None
+    rendered = await asyncio.to_thread(
+        render_clip, snapshot, start, end, layout=layout, face=face, ass_text=ass,
+        out_path=Path(clip["file_path"]), cfg=s.render, plan=plan, info=info, content=box)
+    db.update("clips", clip["id"], start_s=start, end_s=end, layout=rendered.layout, hook_text=hook,
+              title=title or clip["title"], edit_json=[p.to_dict() for p in plan])
+    return db.get("clips", clip["id"])

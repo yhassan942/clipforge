@@ -1,0 +1,19 @@
+# Auto-discovery fills the slots your watchlist leaves free with the hottest
+# live Twitch streams in these categories. Category names must match Twitch's
+# exactly. weight scales a category's priority; min_viewers filters small streams.
+enabled: true
+categories:
+  - {name: "Just Chatting", platforms: [twitch], weight: 1.0, min_viewers: 15000}
+  # Add games the same way, for example:
+  # - {name: "Grand Theft Auto V", platforms: [twitch], weight: 1.5, min_viewers: 3000}
+  # - {name: "Fortnite",           platforms: [twitch], weight: 1.0, min_viewers: 5000}
+  # - {name: "IRL",                platforms: [twitch], weight: 1.0, min_viewers: 5000}
+exclude_categories: []
+refresh_minutes: 5
+breakout:                        # a stream growing this fast gets a priority boost
+  viewer_growth_pct_15min: 40
+  min_viewers: 1000
+max_discovered_slots: 6          # discovery never takes more than this many slots
+min_hold_minutes: 20             # keep a discovered stream at least this long (its buffer is valuable)
+languages: [en]
+exclude_handles: []

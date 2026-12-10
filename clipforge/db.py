@@ -1,0 +1,124 @@
+"""SQLite storage. One file (data/clipforge.db) is the source of truth for
+sessions, moments, clips and posts, so the bot and the pipeline always agree.
+
+Uses the standard-library sqlite3 module in WAL mode: several readers and one
+writer at a time, which fits a single-process tool.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, streamer TEXT, platform TEXT, handle TEXT,
+    title TEXT, category TEXT, buffer_dir TEXT, status TEXT, started_at REAL, ended_at REAL);
+CREATE TABLE IF NOT EXISTS moments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, peak_ts REAL, hype_peak REAL,
+    components_json TEXT, reason TEXT, status TEXT, created_at REAL);
+CREATE TABLE IF NOT EXISTS clips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, moment_id INTEGER, streamer TEXT, platform TEXT,
+    handle TEXT, category TEXT, snapshot_path TEXT, start_s REAL, end_s REAL, layout TEXT,
+    file_path TEXT, preview_path TEXT, transcript_json TEXT, score REAL, clip_type TEXT,
+    title TEXT, title_options_json TEXT, hook_text TEXT, hashtags_json TEXT, reason TEXT,
+    quality_flags_json TEXT, approval_status TEXT DEFAULT 'pending', approved_by TEXT,
+    approved_at REAL, discord_message_id TEXT, timings_json TEXT, moment_ts REAL, created_at REAL, context_text TEXT,
+    kind TEXT DEFAULT 'short', what_happens TEXT, reject_reason TEXT);
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, clip_id INTEGER, platform TEXT, status TEXT,
+    url TEXT, error TEXT, created_at REAL, posted_at REAL);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, component TEXT, level TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS llm_usage (
+    day TEXT PRIMARY KEY, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+    cost_usd REAL DEFAULT 0);
+"""
+
+JSON_FIELDS = {"transcript_json", "title_options_json", "hashtags_json", "quality_flags_json",
+               "timings_json", "components_json", "edit_json", "signals_json", "content_box_json"}
+
+
+class Database:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # check_same_thread=False plus our own lock: worker threads share one connection.
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript(SCHEMA)
+        # Add columns introduced after the first release to databases made before it.
+        existing = {r[1] for r in self.conn.execute("PRAGMA table_info(clips)")}
+        for column, ddl in (("context_text", "TEXT"), ("kind", "TEXT DEFAULT 'short'"),
+                            ("what_happens", "TEXT"), ("reject_reason", "TEXT"), ("payoff_s", "REAL"),
+                            ("edit_json", "TEXT"), ("signals_json", "TEXT"), ("content_box_json", "TEXT"),
+                            ("framing", "TEXT")):
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE clips ADD COLUMN {column} {ddl}")
+        self.lock = threading.Lock()
+
+    def insert(self, table: str, **fields) -> int:
+        if table in ("moments", "clips", "posts"):
+            fields.setdefault("created_at", time.time())
+        cols = ", ".join(fields)
+        marks = ", ".join("?" for _ in fields)
+        values = [json.dumps(v) if k in JSON_FIELDS and not isinstance(v, str) else v
+                  for k, v in fields.items()]
+        with self.lock:
+            cur = self.conn.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", values)
+            self.conn.commit()
+            return int(cur.lastrowid)
+
+    def update(self, table: str, row_id: int, **fields) -> None:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        values = [json.dumps(v) if k in JSON_FIELDS and not isinstance(v, str) else v
+                  for k, v in fields.items()]
+        with self.lock:
+            self.conn.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values, row_id])
+            self.conn.commit()
+
+    def get(self, table: str, row_id: int) -> dict | None:
+        with self.lock:
+            row = self.conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
+        return self._decode(row)
+
+    def query(self, sql: str, params: tuple = ()) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute(sql, params).fetchall()
+        return [self._decode(r) for r in rows]
+
+    def event(self, component: str, level: str, message: str) -> None:
+        with self.lock:
+            self.conn.execute("INSERT INTO events (ts, component, level, message) VALUES (?,?,?,?)",
+                              (time.time(), component, level, message[:2000]))
+            self.conn.commit()
+
+    def add_llm_usage(self, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
+        day = time.strftime("%Y-%m-%d")
+        with self.lock:
+            self.conn.execute(
+                "INSERT INTO llm_usage (day, input_tokens, output_tokens, cost_usd) VALUES (?,?,?,?) "
+                "ON CONFLICT(day) DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens, "
+                "output_tokens = output_tokens + excluded.output_tokens, "
+                "cost_usd = cost_usd + excluded.cost_usd",
+                (day, input_tokens, output_tokens, cost_usd))
+            self.conn.commit()
+
+    def llm_cost_today(self) -> float:
+        rows = self.query("SELECT cost_usd FROM llm_usage WHERE day = ?", (time.strftime("%Y-%m-%d"),))
+        return float(rows[0]["cost_usd"]) if rows else 0.0
+
+    @staticmethod
+    def _decode(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        out = dict(row)
+        for key in JSON_FIELDS & out.keys():
+            if out[key]:
+                try:
+                    out[key[:-5]] = json.loads(out[key])
+                except json.JSONDecodeError:
+                    out[key[:-5]] = None
+        return out
