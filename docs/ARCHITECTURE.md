@@ -95,8 +95,8 @@ Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes
 | Machine sleeps or the event loop stalls | The detect loop jumps over the gap instead of replaying it, so stale data cannot cause a burst of false triggers |
 | Chat disconnects | Reconnect with backoff; the session keeps running on audio, motion and speech |
 | Platform API errors | Retry with exponential backoff; one platform failing never blocks the others |
-| LLM refuses images | Text-only for the rest of the session |
-| LLM down, bad JSON or over budget | One retry with a correction prompt, then the heuristic ranker |
+| LLM fails on images | Retried once with frames, then the moment is held; later calls still send frames |
+| LLM down, bad JSON or over budget | The moment is held and retried every minute until stale (15 min), with one Discord alert; nothing renders |
 | GPU libraries missing | Whisper falls back to the CPU; live listening turns itself off; NVENC falls back to libx264 |
 | Render fails, or produces no video | GPU decode + fast seek → CPU decode → exact seek |
 | A job hangs | `asyncio.wait_for` timeout, then counted and logged |

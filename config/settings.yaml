@@ -48,6 +48,7 @@ pipeline:
   max_job_age_minutes: 15        # stale moments are skipped and reported, never silently
   job_timeout_s: 300
   thread_pool: 48
+  hold_retry_s: 60               # a moment the AI could not judge is retried this often until it is stale
 
 transcribe:
   model_gpu: large-v3-turbo

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from ..pipeline.transcribe import Word
+from .textfit import fit
 
 MAX_WORDS = 4
 MAX_CHARS = 18
@@ -16,10 +17,17 @@ PAUSE_BREAK_S = 0.35
 HOOK_SECONDS = 2.5
 CONTEXT_SECONDS = 2.2
 
-# Vertical positions (center of the text) per layout. Text stays out of the
-# top 120px, the bottom 380px and the right 140px, where apps draw their UI.
-CAPTION_Y = {"FACECAM_SPLIT": 700, "FACECAM_FIT": 760, "GAMEPLAY_BLUR": 1250, "FULLCAM": 1250}
-HOOK_Y = {"FACECAM_SPLIT": 190, "FACECAM_FIT": 190, "GAMEPLAY_BLUR": 300, "FULLCAM": 260}
+CENTER_X = 540
+
+# Instagram covers about the top 250px and the bottom 350px, so all text stays
+# between y=250 and y=1570. The facecam layouts have the streamer's face in the
+# top 640px, so their text starts below it.
+CAPTION_Y = {"FACECAM_SPLIT": 745, "FACECAM_FIT": 760, "GAMEPLAY_BLUR": 1250, "FULLCAM": 1250}   # center
+CARD_TOP = {"FACECAM_SPLIT": 660, "FACECAM_FIT": 660, "GAMEPLAY_BLUR": 270, "FULLCAM": 270}      # top edge
+CAPTION_Y_UNDER_CARD = 920      # facecam layouts, while the hook or context card shows
+
+# (font size, outline or box padding) per style.
+CAP, HOOK, CTX = (78, 8), (58, 14), (40, 10)
 
 
 def ass_time(seconds: float) -> str:
@@ -82,13 +90,28 @@ def chunk_words(words: list[Word]) -> list[list[Word]]:
     return chunks
 
 
+def _join(tokens: list[str], split: int | None) -> str:
+    """Tokens as one line, or two with a hard break (\\N) before `split`."""
+    return " ".join(tokens) if split is None else " ".join(tokens[:split]) + "\\N" + " ".join(tokens[split:])
+
+
+def _card(text: str, font: str, style: tuple[int, int], top: int) -> tuple[str, str]:
+    """Position, size and wrapped text of a hook or context card."""
+    base, pad = style
+    tokens = text.split()
+    size, split = fit(tokens, font, base, pad)
+    y = top + pad + size * (2 if split else 1) // 2
+    return f"\\pos({CENTER_X},{y})\\fs{size}", _join(tokens, split)
+
+
 def build_ass(words: list[Word], *, clip_start: float, clip_end: float, layout: str,
               hook_text: str = "", context_text: str = "", font: str = "Arial Black", highlight: str = "#FFE600",
               censor: str = "none", glossary: dict[str, str] | None = None) -> str:
     """Return the full .ass file text. Word times are in snapshot seconds and
     are shifted so the clip starts at zero."""
     caption_y = CAPTION_Y.get(layout, 1250)
-    hook_y = HOOK_Y.get(layout, 260)
+    card_top = CARD_TOP.get(layout, 270)
+    card_end = 0.0      # when the last card disappears
     hi = ass_color(highlight)
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -99,9 +122,9 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{font},78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,6,2,5,60,160,0,1
-Style: Hook,{font},58,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,14,0,5,60,160,0,1
-Style: Ctx,{font},40,&H00FFFFFF,&H00FFFFFF,&H00202020,&H00202020,-1,0,0,0,100,100,0,0,3,10,0,5,60,160,0,1
+Style: Cap,{font},{CAP[0]},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,6,2,5,60,160,0,1
+Style: Hook,{font},{HOOK[0]},&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,14,0,5,60,160,0,1
+Style: Ctx,{font},{CTX[0]},&H00FFFFFF,&H00FFFFFF,&H00202020,&H00202020,-1,0,0,0,100,100,0,0,3,10,0,5,60,160,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -109,16 +132,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines: list[str] = []
     duration = clip_end - clip_start
 
-    if hook_text:
-        text = _escape(hook_text.upper())
+    if hook_text.strip():
+        tags, text = _card(_escape(hook_text.upper()), font, HOOK, card_top)
+        card_end = min(HOOK_SECONDS, duration)
         lines.append(f"Dialogue: 2,{ass_time(0)},{ass_time(min(HOOK_SECONDS, duration))},Hook,,0,0,0,,"
-                     f"{{\\pos(470,{hook_y})\\fad(0,200)}}{text}")
+                     f"{{{tags}\\fad(0,200)}}{text}")
 
-    if context_text and duration > HOOK_SECONDS + CONTEXT_SECONDS:
+    if context_text.strip() and duration > HOOK_SECONDS + CONTEXT_SECONDS:
         # The context card takes the hook's place once the hook fades.
-        t0 = HOOK_SECONDS + 0.1 if hook_text else 0.0
+        t0 = HOOK_SECONDS + 0.1 if hook_text.strip() else 0.0
+        tags, text = _card(_escape(context_text), font, CTX, card_top)
+        card_end = t0 + CONTEXT_SECONDS
         lines.append(f"Dialogue: 2,{ass_time(t0)},{ass_time(t0 + CONTEXT_SECONDS)},Ctx,,0,0,0,,"
-                     f"{{\\pos(470,{hook_y})\\fad(150,200)}}{_escape(context_text)}")
+                     f"{{{tags}\\fad(150,200)}}{text}")
 
     in_clip = [Word(w.w, w.start - clip_start, w.end - clip_start)
                for w in words if w.end > clip_start and w.start < clip_end]
@@ -131,6 +157,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         # A chunk stays up until the next chunk starts, capped so it does not linger.
         next_start = chunks[ci + 1][0].start if ci + 1 < len(chunks) else chunk[-1].end + 0.6
         chunk_end = min(next_start, chunk[-1].end + 0.8, duration)
+        size, split = fit([_escape(w.w.upper()) for w in chunk], font, *CAP)
+        # Decided per chunk, so a caption never jumps while it is being read.
+        under_card = layout.startswith("FACECAM") and max(0.0, chunk[0].start) < card_end
+        y = CAPTION_Y_UNDER_CARD if under_card else caption_y
         for wi, word in enumerate(chunk):
             start = max(0.0, word.start)
             end = chunk[wi + 1].start if wi + 1 < len(chunk) else chunk_end
@@ -143,5 +173,5 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # Pop-in on the first word of each chunk only.
             pop = "\\fscx90\\fscy90\\t(0,80,\\fscx100\\fscy100)" if wi == 0 else ""
             lines.append(f"Dialogue: 1,{ass_time(start)},{ass_time(end)},Cap,,0,0,0,,"
-                         f"{{\\pos(470,{caption_y}){pop}}}{' '.join(parts)}")
+                         f"{{\\pos({CENTER_X},{y})\\fs{size}{pop}}}{_join(parts, split)}")
     return header + "\n".join(lines) + "\n"

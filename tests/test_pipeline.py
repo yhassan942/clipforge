@@ -60,7 +60,13 @@ def write_chat(path):
     return path
 
 
-def test_replay_finds_bursts_and_renders_vertical_clips(video, cfg, tmp_path):
+def test_replay_finds_bursts_and_renders_vertical_clips(video, cfg, tmp_path, monkeypatch):
+    from clipforge.pipeline import process as process_mod
+    from clipforge.pipeline.rank import RankResult
+
+    async def editor(ctx, cfg, db=None):       # nothing renders without a verdict, so stand in for the AI
+        return RankResult(score=90, title=f"{ctx.streamer} clip")
+    monkeypatch.setattr(process_mod, "rank", editor)
     from clipforge.replay import find_moments, replay_file
     from clipforge.chat import load_chat_file
 

@@ -291,45 +291,6 @@ def test_prompt_carries_frames_context_and_evidence(tmp_path):
     assert isinstance(plain, str) and "still frames" not in plain
 
 
-def test_vision_refusal_falls_back_to_text(sup, tmp_path, monkeypatch):
-    from clipforge.pipeline import rank as rank_mod
-
-    calls = []
-
-    class Refuse(Exception):
-        status_code = 400
-
-    class FakeCompletions:
-        async def create(self, **kw):
-            content = kw["messages"][1]["content"]
-            calls.append(type(content).__name__)
-            if isinstance(content, list):
-                raise Refuse("image input is not supported")
-
-            class Msg:
-                content = '{"what_happens": "x", "verdict": "post", "score": 80, "payoff_s": 41}'
-
-            class Choice:
-                message = Msg()
-                finish_reason = "stop"
-
-            class Reply:
-                choices = [Choice()]
-                usage = None
-            return Reply()
-
-    class FakeClient:
-        chat = type("C", (), {"completions": FakeCompletions()})()
-
-    monkeypatch.setattr(rank_mod, "_client", FakeClient())
-    monkeypatch.setattr(rank_mod, "_model_checked", "deepseek-flash")
-    monkeypatch.setattr(rank_mod, "_vision_ok", True)
-    sup.cfg.env["DEEPSEEK_API_KEY"] = "test"
-    result = asyncio.run(rank_mod.rank(make_ctx(tmp_path), sup.cfg, None))
-    assert calls == ["list", "str"] and result.payoff_s == 41 and result.source == "llm"
-    assert rank_mod._vision_ok is False
-
-
 def test_frame_times_and_payoff_pick():
     from clipforge.pipeline.process import frame_times, pick_payoff
     times = frame_times(57, 45)

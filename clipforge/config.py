@@ -68,6 +68,7 @@ class PipelineCfg(BaseModel):
     max_job_age_minutes: int = 15      # a moment older than this is stale, skip it (and say so)
     job_timeout_s: int = 300           # a single clip job that runs longer is abandoned
     thread_pool: int = 48
+    hold_retry_s: float = 60           # wait between tries for a moment the AI could not judge
 
 
 class TranscribeCfg(BaseModel):

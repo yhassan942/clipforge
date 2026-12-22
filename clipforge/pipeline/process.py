@@ -54,6 +54,7 @@ class MomentJob:
     strong: bool = False                                    # viewer consensus or "clip that"
     viewer_titles: list[str] = field(default_factory=list)
     context_lines: list[str] = field(default_factory=list)  # speech in the 2 minutes before the footage
+    transcript: Transcript | None = None                    # kept while held, so a retry skips Whisper
 
 
 def snap_to_words(start: float | None, end: float | None, words: list[Word], snapshot_dur: float,
@@ -153,14 +154,18 @@ def pick_payoff(result_payoff: float | None, peak: float, start: float, end: flo
 
 
 async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | None:
-    """Returns the saved clip row, or None when the clip scored too low to render."""
+    """Returns the saved clip row, or None when the clip scored too low to render.
+    Raises NotJudged when the AI editor gave no verdict; nothing is rendered then,
+    not even for a forced job."""
     s = cfg.settings
     timings: dict[str, float] = {}
     info = await asyncio.to_thread(ff.probe, job.snapshot_path)
     snapshot_dur = info["duration"]
 
     t = time.time()
-    transcript: Transcript = await asyncio.to_thread(transcribe, job.snapshot_path)
+    if job.transcript is None:
+        job.transcript = await asyncio.to_thread(transcribe, job.snapshot_path)
+    transcript = job.transcript
     timings["transcribe"] = round(time.time() - t, 2)
 
     t = time.time()

@@ -18,6 +18,7 @@ from .config import ROOT, Config
 from .db import Database
 from .longcut import build_longcut
 from .pipeline.process import MomentJob, process_moment
+from .pipeline.rank import NotJudged
 from .publish import make_bundle
 from .session import ChannelSession
 from .util.log import get_logger
@@ -25,6 +26,7 @@ from .watch.live import LiveWatcher, pick_slots
 
 log = get_logger("supervisor")
 POLL_SECONDS = 20
+EDITOR_ALERT_GAP_S = 30 * 60     # a flapping API must not flood Discord
 
 
 class Supervisor:
@@ -41,6 +43,8 @@ class Supervisor:
         # What happened to every candidate today, so nothing disappears silently.
         self.stats: Counter = Counter()
         self.busy = 0
+        self._editor_down = False
+        self._editor_alert_at = 0.0
 
     async def submit(self, job: MomentJob) -> None:
         # Lower number = processed first: best tier, then biggest moment.
@@ -156,6 +160,34 @@ class Supervisor:
                     log.error("could not start session for %s: %s", status.key, exc)
             await asyncio.sleep(POLL_SECONDS)
 
+    def _hold(self, job: MomentJob, why: str) -> None:
+        """The AI gave no verdict: try again later, until the moment is stale.
+        Forced jobs expire too, or they would retry forever."""
+        p = self.cfg.settings.pipeline
+        if not self._editor_down:
+            self._editor_down = True
+            if time.time() - self._editor_alert_at > EDITOR_ALERT_GAP_S:
+                self._editor_alert_at = time.time()
+                self.spawn(self.bot.notify(
+                    f"The AI editor is not answering: {why[:300]}. Moments are held and retried for up to "
+                    f"{p.max_job_age_minutes} minutes. Nothing is rendered until it answers."))
+        if time.time() + p.hold_retry_s - job.moment_ts > p.max_job_age_minutes * 60:
+            self.stats["dropped_unjudged"] += 1
+            log.warning("dropped a %s moment: never judged before it went stale (%s)", job.streamer, why)
+            self.db.event("editor", "warning", f"{job.streamer}: dropped unjudged: {why}")
+            if job.moment_id:
+                self.db.update("moments", job.moment_id, status="expired")
+            return
+        self.stats["held"] += 1
+        log.warning("holding a %s moment, retry in %.0fs: %s", job.streamer, p.hold_retry_s, why)
+        if job.moment_id:
+            self.db.update("moments", job.moment_id, status="held")
+
+        async def resubmit() -> None:
+            await asyncio.sleep(p.hold_retry_s)
+            await self.submit(job)
+        self.spawn(resubmit())
+
     async def _worker(self) -> None:
         p = self.cfg.settings.pipeline
         while True:
@@ -174,11 +206,16 @@ class Supervisor:
                         self.db.update("moments", job.moment_id, status="expired")
                     continue
                 clip = await asyncio.wait_for(process_moment(job, self.cfg, self.db), p.job_timeout_s)
+                if self._editor_down:
+                    self._editor_down = False
+                    log.info("the AI editor is answering again")
                 if clip:
                     self.stats["rendered"] += 1
                     await self.bot.post_clip(clip)
                 else:
                     self.stats["editor_skipped"] += 1
+            except NotJudged as exc:
+                self._hold(job, str(exc))
             except asyncio.TimeoutError:
                 self.stats["timed_out"] += 1
                 log.error("clip job for %s took over %ds and was abandoned", job.streamer, p.job_timeout_s)
@@ -196,7 +233,8 @@ class Supervisor:
         return (f"Candidates {st['candidates']} (from viewer clips {st['viewer_clip_triggers']}) · "
                 f"no evidence {st['no_evidence']} · same moment {st['same_moment']} · "
                 f"editor skipped {st['editor_skipped']} · rendered {st['rendered']} · "
-                f"dropped (stale) {st['dropped_stale']} · failed {st['failed']} · timed out {st['timed_out']}")
+                f"dropped (stale) {st['dropped_stale']} · held for the AI {st['held']} · "
+                f"never judged {st['dropped_unjudged']} · failed {st['failed']} · timed out {st['timed_out']}")
 
     async def _cleanup_loop(self) -> None:
         """Keep disk use under the cap: old snapshots, rejected clips, dead buffers."""

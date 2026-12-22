@@ -2,7 +2,7 @@
 
 DeepSeek speaks the OpenAI wire format, so the regular `openai` SDK is pointed
 at DeepSeek's base URL. If the call fails, times out or the daily budget is
-spent, a simple heuristic takes over so a clip is never stuck waiting on it.
+spent, NotJudged is raised and the supervisor holds the moment for a retry.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from ..config import SHORT_TAGS, Config
+from ..config import Config
 from ..db import Database
 from ..util.log import get_logger
 
@@ -170,27 +170,13 @@ def parse_rank_json(text: str) -> RankResult:
     return RankResult(**json.loads(match.group(0)))
 
 
-def heuristic_rank(ctx: RankContext) -> RankResult:
-    """Fallback when the LLM is unavailable. Without an editor reading the
-    transcript there is no way to tell if a moment is good, so only very
-    strong signals pass, with a plain template title to rewrite by hand."""
-    strong = ctx.strong or ctx.hype_peak >= 6.0
-    game = f" in {ctx.category}" if ctx.category else ""
-    tag = "#" + re.sub(r"[^a-z0-9]", "", ctx.streamer.lower())
-    cat_tag = "#" + re.sub(r"[^a-z0-9]", "", (ctx.category or "clips").lower())
-    cat_tag = SHORT_TAGS.get(cat_tag, cat_tag)
-    return RankResult(
-        score=75 if strong else 40, verdict="post" if strong else "skip", category="other",
-        title=(ctx.viewer_titles[0] if ctx.viewer_titles else f"{ctx.streamer} clip{game}")[:100],
-        title_options=[], hook_text="", hook_options=[],
-        hashtags=[cat_tag, tag, "#clips"], reason="AI editor unavailable; passed on signal strength alone",
-        source="heuristic",
-    )
+class NotJudged(Exception):
+    """The AI editor gave no verdict. The moment must wait or expire, never render."""
 
 
 _client = None
 _model_checked: str | None = None
-_vision_ok = True     # turned off for the session if the model refuses images
+RETRY_DELAY_S = 2.0
 
 
 def _get_client(cfg: Config):
@@ -226,36 +212,31 @@ async def resolve_model(cfg: Config) -> str:
     return _model_checked
 
 
-def _is_image_error(exc: Exception) -> bool:
-    text = str(exc).lower()
-    return getattr(exc, "status_code", None) in (400, 415, 422) or any(
-        k in text for k in ("image", "vision", "multimodal", "content type", "unsupported"))
-
-
 async def rank(ctx: RankContext, cfg: Config, db: Database | None = None) -> RankResult:
-    """Ask the LLM, with one retry on bad JSON, then fall back to the heuristic.
-    Frames go along when the model accepts images; if it refuses them once,
-    the rest of the session is text only."""
-    global _vision_ok
+    """Ask the AI editor, retrying a failed call once. Raises NotJudged when
+    there is no verdict: signal strength alone cannot tell a good moment, and
+    an editor that cannot see the frames is not trusted either. A failure only
+    affects this call; the next one sends frames again."""
     if not cfg.env.get("DEEPSEEK_API_KEY"):
-        return heuristic_rank(ctx)
+        raise NotJudged("DEEPSEEK_API_KEY is not set")
     if db is not None and db.llm_cost_today() >= cfg.settings.rank.daily_cost_cap_usd:
-        log.warning("daily LLM budget reached; using heuristic ranking")
-        return heuristic_rank(ctx)
+        raise NotJudged("the daily AI budget is spent (rank.daily_cost_cap_usd)")
+    with_frames = cfg.settings.rank.send_frames
+    if with_frames and not any(Path(path).is_file() for _, path in ctx.frames):
+        raise NotJudged("no frames could be read from the footage")
 
-    with_frames = bool(ctx.frames) and cfg.settings.rank.send_frames and _vision_ok
-    try:
-        return await _ask(ctx, cfg, db, with_frames)
-    except Exception as exc:
-        if with_frames and _is_image_error(exc):
-            _vision_ok = False
-            log.warning("the model refused images (%s); the editor works from text only from now on", exc)
-            try:
-                return await _ask(ctx, cfg, db, False)
-            except Exception as exc2:
-                exc = exc2
-        log.warning("LLM rank failed: %s", exc)
-    return heuristic_rank(ctx)
+    for attempt in range(2):
+        try:
+            return await _ask(ctx, cfg, db, with_frames)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"[:500]
+            log.warning("LLM rank failed (attempt %d, %s frames): %s", attempt + 1,
+                        "with" if with_frames else "no", error)
+            if isinstance(exc, ValueError):     # bad JSON was already retried inside _ask
+                break
+        if attempt == 0:
+            await asyncio.sleep(RETRY_DELAY_S)
+    raise NotJudged(error)
 
 
 async def _ask(ctx: RankContext, cfg: Config, db: Database | None, with_frames: bool) -> RankResult:

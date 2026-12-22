@@ -6,7 +6,7 @@ import pytest
 from clipforge.chat import parse_twitch_line
 from clipforge.detect import MomentDetector, calibrate_threshold
 from clipforge.pipeline.quality import check_quality
-from clipforge.pipeline.rank import RankContext, heuristic_rank, parse_rank_json
+from clipforge.pipeline.rank import RankContext, parse_rank_json
 from clipforge.pipeline.transcribe import Word
 from clipforge.pipeline.window import refine_window, sentence_starts
 from clipforge.render.captions import apply_glossary, ass_color, ass_time, build_ass, chunk_words
@@ -221,13 +221,15 @@ def test_parse_rank_json_rejects_garbage():
         parse_rank_json('{"score": 400, "title": "x"}')
 
 
-def test_heuristic_rank_only_passes_very_strong_signals():
-    strong = heuristic_rank(ctx())                      # hype 7.5
-    assert strong.source == "heuristic" and strong.verdict == "post" and strong.score >= 72
-    assert strong.title.startswith("Kai Cenat") and "#gta6" in strong.hashtags
-    weak = ctx()
-    weak.hype_peak = 3.5
-    assert heuristic_rank(weak).verdict == "skip"
+def test_no_ai_means_no_verdict_even_for_very_strong_signals():
+    """Signal strength alone never passes a moment (it used to score 75 against a minimum of 72)."""
+    import asyncio
+    from types import SimpleNamespace
+    from clipforge.pipeline.rank import NotJudged, rank
+    strong = ctx()
+    strong.hype_peak, strong.strong = 99, True
+    with pytest.raises(NotJudged):
+        asyncio.run(rank(strong, SimpleNamespace(env={}), None))
 
 
 # ---- layout ----

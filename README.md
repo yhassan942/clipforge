@@ -100,7 +100,7 @@ Two of the single signals must agree. A burst of viewer clips that no candidate 
 Whisper transcribes every 10-second segment of every stream, so the system can hear the streamer react, and it also transcribes each clip in full. Both use one loaded model. Clip jobs register intent before they wait for the GPU, and the live transcriber yields while any clip job is waiting. When the live transcriber falls behind, it drops old segments per stream rather than building a backlog, because fresh speech is worth more than complete speech. On a CPU-only machine it switches itself off.
 
 ### 5. An AI editor that degrades gracefully
-The editor (DeepSeek, through the OpenAI-compatible SDK) gets a structured prompt: the transcript with timestamps, eight JPEG frames (spread across the footage plus three around the peak), two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. It returns validated JSON: verdict, score, cut points, payoff second, framing, title, hook and hashtags. If the model rejects images, it retries text-only for the rest of the session. If it fails altogether, a heuristic ranker takes over. A daily cost cap is enforced from logged token usage.
+The editor (DeepSeek, through the OpenAI-compatible SDK) gets a structured prompt: the transcript with timestamps, eight JPEG frames (spread across the footage plus three around the peak), two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. It returns validated JSON: verdict, score, cut points, payoff second, framing, title, hook and hashtags. If a call fails, it is retried once with the frames. If there is still no verdict, the moment is held and retried until it goes stale; nothing is rendered without one. A daily cost cap is enforced from logged token usage.
 
 ### 6. Editing as a pure function compiled to one ffmpeg graph
 `plan_edit()` takes the cut, the word timings, the quiet intervals (50 ms RMS against the clip's own median) and the payoff second, and returns an ordered list of pieces. It cuts gaps that are both wordless and quiet, so a scream is never cut. It protects the payoff, removes at most 40% of the clip, adds a cold open when the setup is longer than six seconds, and adds a punch-in zoom on the payoff. Because it is pure, it is unit-tested without ffmpeg. The renderer then compiles the plan into a single `filter_complex`: layout once per input, `split`/`trim` per piece, 10 ms audio fades at every cut, `concat`, subtitles, then `loudnorm`. The cold open reads its own copy of the input, so `split` never has to buffer out-of-order frames. Caption timings are remapped onto the edited timeline.
@@ -150,7 +150,7 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | Twitch app | Twitch streamers, discovery, viewer-clip evidence | Twitch is skipped |
 | Kick app | Kick streamers | Kick is skipped |
 | Discord bot | Phone approvals and commands | Review in the local dashboard |
-| DeepSeek | AI editor, titles, hooks | Heuristic ranking and template titles |
+| DeepSeek | AI editor, titles, hooks | None: moments are held and expire unrendered |
 | YouTube OAuth | Automatic Shorts upload | Post from the ready-made bundle |
 
 ## Usage
@@ -218,7 +218,7 @@ clipforge/
 ├── pipeline/
 │   ├── process.py       Moment → finished clip, end to end
 │   ├── transcribe.py    faster-whisper with GPU priority and CPU fallback
-│   ├── rank.py          Multimodal AI editor, JSON validation, heuristic fallback
+│   ├── rank.py          Multimodal AI editor, JSON validation, no verdict without frames
 │   ├── window.py        Word-aligned cut selection
 │   └── quality.py       Frozen/black screen and silence checks
 ├── render/
@@ -245,7 +245,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite has about 100 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that refuses images, to test the fallback. Render-heavy tests skip themselves when ffmpeg is not installed.
+The suite has about 100 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
 
 ## Limitations and roadmap
 

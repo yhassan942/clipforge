@@ -14,6 +14,7 @@ from .config import Config
 from .db import Database
 from .detect import MomentDetector, MomentTrigger, calibrate_threshold
 from .pipeline.process import MomentJob, process_moment
+from .pipeline.rank import NotJudged
 from .signals import SignalEngine
 from .util import ffmpeg as ff
 from .util.log import get_logger
@@ -69,7 +70,11 @@ async def replay_file(video: Path, cfg: Config, db: Database, *, streamer: str, 
             chat_sample=engine.chat.timeline(t0, trig.peak_ts + c.post_roll_s, t0),
             # Distinct fake timestamps keep each clip in its own output folder.
             moment_ts=time.time() + i, reason="replay", force=force)
-        clip = await process_moment(job, cfg, db)
+        try:
+            clip = await process_moment(job, cfg, db)
+        except NotJudged as exc:
+            log.warning("moment at %ds not rendered, the AI editor gave no verdict: %s", trig.peak_ts, exc)
+            continue
         if clip:
             clips.append(clip)
     return clips

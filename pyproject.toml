@@ -20,6 +20,7 @@ dependencies = [
     "openai>=1.40",
     "discord.py>=2.4",
     "numpy>=1.26",
+    "pillow>=10",
     "opencv-python-headless>=4.9,<5",
     "python-dotenv>=1.0",
     "streamlink>=6.8",
