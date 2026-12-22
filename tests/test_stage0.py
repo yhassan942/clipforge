@@ -176,18 +176,20 @@ def test_ai_off_renders_nothing_and_transcribes_once(sup, tmp_path, monkeypatch,
 def test_replay_with_ai_off_renders_nothing(sup, tmp_path, monkeypatch):
     from clipforge import replay as replay_mod
     from clipforge.detect import MomentTrigger
+    from clipforge.watch import LiveStatus
+    video = make_source(tmp_path / "v.mp4")
     monkeypatch.setattr(process_mod, "transcribe", lambda p: Transcript())
-    monkeypatch.setattr(replay_mod, "find_moments",
-                        lambda *a: ([MomentTrigger(6, 6, 6, 99.0)], sup_engine(sup)))
-    clips = asyncio.run(replay_mod.replay_file(make_source(tmp_path / "v.mp4"), sup.cfg, sup.db,
-                                               streamer="S", force=True))
+    rec = replay_mod.Recording("v", LiveStatus("S", "file", "v"), [replay_mod.SegmentSignals(0, 12, [], [], [])],
+                               video=video)
+    gate, _ = replay_mod.simulate(rec, sup.cfg)
+    trigger = MomentTrigger(6, 6, 6, 99.0)
+    decision = replay_mod.Decision(trigger, "passed", {}, gate.candidate_fields(trigger, "passed"),
+                                   gate.make_job(trigger, video, 0, {}))
+    monkeypatch.setattr(replay_mod, "load_video", lambda *a: rec)
+    monkeypatch.setattr(replay_mod, "simulate", lambda *a, **k: (gate, [decision]))
+    clips = asyncio.run(replay_mod.replay_file(video, sup.cfg, sup.db, streamer="S", force=True))
     assert clips == [] and sup.db.query("SELECT * FROM clips") == []
-
-
-def sup_engine(sup):
-    from clipforge.signals import SignalEngine
-    d = sup.cfg.settings.detection
-    return SignalEngine(sup.cfg.hype_tokens, d.weights, d.baseline_window_s)
+    assert [c["step"] for c in sup.db.query("SELECT * FROM candidates")] == ["unjudged"]
 
 
 @needs_ffmpeg

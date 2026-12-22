@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -95,6 +96,8 @@ class RankContext:
     viewer_titles: list[str] = field(default_factory=list)           # titles of clips viewers made
     signals: list[str] = field(default_factory=list)                 # evidence, one line each
     strong: bool = False                                             # viewer consensus or "clip that"
+    cache_dir: Path | None = None                                    # tests only: reuse stored replies
+    usage: dict = field(default_factory=lambda: {"input": 0, "output": 0, "cost": 0.0, "cached": 0, "calls": 0})
 
 
 def system_prompt(category_hints: dict[str, str], category: str) -> str:
@@ -212,6 +215,43 @@ async def resolve_model(cfg: Config) -> str:
     return _model_checked
 
 
+def cache_key(request: dict) -> str:
+    """Model, prompt, settings and images together, so any change is a new key."""
+    return hashlib.sha256(json.dumps(request, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+async def _complete(ctx: RankContext, cfg: Config, db: Database | None, request: dict, timeout: float) -> str:
+    """One API call, or its stored reply when ctx.cache_dir is set. Adds to ctx.usage
+    what the call costs, stored or not; only real calls count toward the budget."""
+    path = ctx.cache_dir / f"{cache_key(request)}.json" if ctx.cache_dir else None
+    if path and path.exists():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        ctx.usage["cached"] += 1
+    else:
+        # Checked here too, so the bad-JSON retry cannot run past the cap.
+        if db is not None and db.llm_cost_today() >= cfg.settings.rank.daily_cost_cap_usd:
+            raise NotJudged("the daily AI budget is spent (rank.daily_cost_cap_usd)")
+        reply = await asyncio.wait_for(
+            _get_client(cfg).chat.completions.create(**request, timeout=timeout), timeout=timeout + 5)
+        saved = {"content": reply.choices[0].message.content or "", "finish": reply.choices[0].finish_reason,
+                 "input": reply.usage.prompt_tokens if reply.usage else 0,
+                 "output": reply.usage.completion_tokens if reply.usage else 0}
+        saved["cost"] = (saved["input"] * PRICE_IN_PER_M + saved["output"] * PRICE_OUT_PER_M) / 1_000_000
+        if db is not None and reply.usage:
+            db.add_llm_usage(saved["input"], saved["output"], saved["cost"])
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(saved), encoding="utf-8")
+            tmp.replace(path)
+        ctx.usage["calls"] += 1
+    for k in ("input", "output", "cost"):
+        ctx.usage[k] += saved[k]
+    if not saved["content"].strip():
+        log.warning("empty LLM reply (finish_reason=%s)", saved["finish"])
+    return saved["content"]
+
+
 async def rank(ctx: RankContext, cfg: Config, db: Database | None = None) -> RankResult:
     """Ask the AI editor, retrying a failed call once. Raises NotJudged when
     there is no verdict: signal strength alone cannot tell a good moment, and
@@ -219,7 +259,8 @@ async def rank(ctx: RankContext, cfg: Config, db: Database | None = None) -> Ran
     affects this call; the next one sends frames again."""
     if not cfg.env.get("DEEPSEEK_API_KEY"):
         raise NotJudged("DEEPSEEK_API_KEY is not set")
-    if db is not None and db.llm_cost_today() >= cfg.settings.rank.daily_cost_cap_usd:
+    if (ctx.cache_dir is None and db is not None
+            and db.llm_cost_today() >= cfg.settings.rank.daily_cost_cap_usd):
         raise NotJudged("the daily AI budget is spent (rank.daily_cost_cap_usd)")
     with_frames = cfg.settings.rank.send_frames
     if with_frames and not any(Path(path).is_file() for _, path in ctx.frames):
@@ -228,6 +269,8 @@ async def rank(ctx: RankContext, cfg: Config, db: Database | None = None) -> Ran
     for attempt in range(2):
         try:
             return await _ask(ctx, cfg, db, with_frames)
+        except NotJudged:
+            raise
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"[:500]
             log.warning("LLM rank failed (attempt %d, %s frames): %s", attempt + 1,
@@ -247,23 +290,12 @@ async def _ask(ctx: RankContext, cfg: Config, db: Database | None, with_frames: 
     ]
     model = await resolve_model(cfg)
     for attempt in range(2):
-        reply = await asyncio.wait_for(
-            _get_client(cfg).chat.completions.create(
-                model=model, messages=messages, temperature=cfg.settings.rank.temperature,
-                max_tokens=cfg.settings.rank.max_tokens, response_format={"type": "json_object"},
-                # DeepSeek models think by default: slow, and the thinking
-                # used up the token budget so the answer came back empty.
-                extra_body={"thinking": {"type": "disabled"}}, timeout=timeout,
-            ),
-            timeout=timeout + 5,
-        )
-        if db is not None and reply.usage:
-            cost = (reply.usage.prompt_tokens * PRICE_IN_PER_M
-                    + reply.usage.completion_tokens * PRICE_OUT_PER_M) / 1_000_000
-            db.add_llm_usage(reply.usage.prompt_tokens, reply.usage.completion_tokens, cost)
-        content = reply.choices[0].message.content or ""
-        if not content.strip():
-            log.warning("empty LLM reply (finish_reason=%s)", reply.choices[0].finish_reason)
+        content = await _complete(ctx, cfg, db, dict(
+            model=model, messages=messages, temperature=cfg.settings.rank.temperature,
+            max_tokens=cfg.settings.rank.max_tokens, response_format={"type": "json_object"},
+            # DeepSeek models think by default: slow, and the thinking
+            # used up the token budget so the answer came back empty.
+            extra_body={"thinking": {"type": "disabled"}}), timeout)
         try:
             result = parse_rank_json(content)
             result.source = "llm+frames" if with_frames else "llm"

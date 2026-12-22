@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
 from .config import ROOT
+from .label import label_router
 
 if TYPE_CHECKING:
     from .supervisor import Supervisor
@@ -67,6 +68,7 @@ tick();setInterval(tick,3000);
 
 def create_app(sup: "Supervisor") -> FastAPI:
     app = FastAPI(title="ClipForge", docs_url=None, redoc_url=None)
+    app.include_router(label_router(sup.db, sup.cfg))
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:

@@ -27,6 +27,16 @@ CREATE TABLE IF NOT EXISTS clips (
     quality_flags_json TEXT, approval_status TEXT DEFAULT 'pending', approved_by TEXT,
     approved_at REAL, discord_message_id TEXT, timings_json TEXT, moment_ts REAL, created_at REAL, context_text TEXT,
     kind TEXT DEFAULT 'short', what_happens TEXT, reject_reason TEXT);
+CREATE TABLE IF NOT EXISTS candidates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, session_id INTEGER, moment_id INTEGER, clip_id INTEGER,
+    streamer TEXT, platform TEXT, handle TEXT, category TEXT, stream_title TEXT, peak_ts REAL, hype_peak REAL,
+    trigger_reason TEXT, components_json TEXT, threshold REAL, evidence_json TEXT, step TEXT, reason TEXT,
+    verdict TEXT, score REAL, ratings_json TEXT, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+    cost_usd REAL DEFAULT 0, created_at REAL, updated_at REAL);
+CREATE TABLE IF NOT EXISTS test_moments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, recording TEXT, channel TEXT, streamer TEXT, peak_ts REAL,
+    origin TEXT, views INTEGER DEFAULT 0, split TEXT, preview_path TEXT, preview_peak_s REAL, show_order REAL,
+    label TEXT, kind TEXT, reason TEXT, labeled_at REAL, created_at REAL, UNIQUE(recording, peak_ts));
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, clip_id INTEGER, platform TEXT, status TEXT,
     url TEXT, error TEXT, created_at REAL, posted_at REAL);
@@ -38,7 +48,8 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 """
 
 JSON_FIELDS = {"transcript_json", "title_options_json", "hashtags_json", "quality_flags_json",
-               "timings_json", "components_json", "edit_json", "signals_json", "content_box_json"}
+               "timings_json", "components_json", "edit_json", "signals_json", "content_box_json",
+               "evidence_json", "ratings_json"}
 
 
 class Database:
@@ -60,7 +71,7 @@ class Database:
         self.lock = threading.Lock()
 
     def insert(self, table: str, **fields) -> int:
-        if table in ("moments", "clips", "posts"):
+        if table in ("moments", "clips", "posts", "candidates", "test_moments"):
             fields.setdefault("created_at", time.time())
         cols = ", ".join(fields)
         marks = ", ".join("?" for _ in fields)
@@ -72,6 +83,8 @@ class Database:
             return int(cur.lastrowid)
 
     def update(self, table: str, row_id: int, **fields) -> None:
+        if table == "candidates":
+            fields.setdefault("updated_at", time.time())
         sets = ", ".join(f"{k} = ?" for k in fields)
         values = [json.dumps(v) if k in JSON_FIELDS and not isinstance(v, str) else v
                   for k, v in fields.items()]

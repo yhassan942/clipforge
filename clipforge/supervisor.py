@@ -160,6 +160,10 @@ class Supervisor:
                     log.error("could not start session for %s: %s", status.key, exc)
             await asyncio.sleep(POLL_SECONDS)
 
+    def _drop(self, job: MomentJob, step: str, why: str) -> None:
+        if job.candidate_id:
+            self.db.update("candidates", job.candidate_id, step=step, reason=why[:500])
+
     def _hold(self, job: MomentJob, why: str) -> None:
         """The AI gave no verdict: try again later, until the moment is stale.
         Forced jobs expire too, or they would retry forever."""
@@ -177,11 +181,13 @@ class Supervisor:
             self.db.event("editor", "warning", f"{job.streamer}: dropped unjudged: {why}")
             if job.moment_id:
                 self.db.update("moments", job.moment_id, status="expired")
+            self._drop(job, "unjudged", why)
             return
         self.stats["held"] += 1
         log.warning("holding a %s moment, retry in %.0fs: %s", job.streamer, p.hold_retry_s, why)
         if job.moment_id:
             self.db.update("moments", job.moment_id, status="held")
+        self._drop(job, "held", why)
 
         async def resubmit() -> None:
             await asyncio.sleep(p.hold_retry_s)
@@ -204,6 +210,7 @@ class Supervisor:
                     self.db.event("worker", "warning", f"{job.streamer}: dropped, {age / 60:.0f} min old")
                     if job.moment_id:
                         self.db.update("moments", job.moment_id, status="expired")
+                    self._drop(job, "stale", f"waited {age / 60:.0f} min in the queue")
                     continue
                 clip = await asyncio.wait_for(process_moment(job, self.cfg, self.db), p.job_timeout_s)
                 if self._editor_down:
@@ -220,10 +227,12 @@ class Supervisor:
                 self.stats["timed_out"] += 1
                 log.error("clip job for %s took over %ds and was abandoned", job.streamer, p.job_timeout_s)
                 self.db.event("worker", "error", f"{job.streamer}: timed out")
+                self._drop(job, "timed_out", f"took over {p.job_timeout_s}s")
             except Exception as exc:
                 self.stats["failed"] += 1
                 log.exception("clip job failed for %s: %s", job.streamer, exc)
                 self.db.event("worker", "error", f"{job.streamer}: {exc}")
+                self._drop(job, "failed", f"{type(exc).__name__}: {exc}")
             finally:
                 self.busy -= 1
                 self.queue.task_done()

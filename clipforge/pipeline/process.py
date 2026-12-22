@@ -23,7 +23,7 @@ from ..render.render import choose_layout, render_clip
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from .quality import FLAG_PENALTY, check_quality
-from .rank import RankContext, rank
+from .rank import NotJudged, RankContext, RankResult, rank
 from .transcribe import Transcript, Word, transcribe
 from .window import refine_window
 
@@ -55,6 +55,7 @@ class MomentJob:
     viewer_titles: list[str] = field(default_factory=list)
     context_lines: list[str] = field(default_factory=list)  # speech in the 2 minutes before the footage
     transcript: Transcript | None = None                    # kept while held, so a retry skips Whisper
+    candidate_id: int | None = None                         # row in the candidates table
 
 
 def snap_to_words(start: float | None, end: float | None, words: list[Word], snapshot_dur: float,
@@ -153,10 +154,44 @@ def pick_payoff(result_payoff: float | None, peak: float, start: float, end: flo
     return None
 
 
-async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | None:
-    """Returns the saved clip row, or None when the clip scored too low to render.
-    Raises NotJudged when the AI editor gave no verdict; nothing is rendered then,
-    not even for a forced job."""
+@dataclass
+class Judgment:
+    """What the AI editor decided, and what it was looking at."""
+    result: RankResult
+    score: float
+    rejected: bool
+    start: float
+    end: float
+    window_reason: str
+    flags: list[str]
+    transcript: Transcript
+    info: dict
+    timings: dict[str, float]
+    usage: dict
+
+
+def _record_judgment(db: Database, job: MomentJob, usage: dict, j: Judgment | None) -> None:
+    """Store tokens, and the verdict when there is one, on the candidate's row.
+    A held moment is judged more than once, so tokens add up."""
+    if not job.candidate_id:
+        return
+    row = db.get("candidates", job.candidate_id) or {}
+    fields = dict(input_tokens=(row.get("input_tokens") or 0) + usage["input"],
+                  output_tokens=(row.get("output_tokens") or 0) + usage["output"],
+                  cost_usd=(row.get("cost_usd") or 0) + usage["cost"])
+    if j:
+        r = j.result
+        fields.update(verdict=r.verdict, score=j.score, reason=r.reason, step="editor" if j.rejected else "judged",
+                      ratings_json={"hook": r.hook, "payoff": r.payoff, "standalone": r.standalone,
+                                    "raw_score": r.score, "category": r.category, "flags": j.flags,
+                                    "what_happens": r.what_happens, "source": r.source})
+    db.update("candidates", job.candidate_id, **fields)
+
+
+async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list[str] | None = None,
+                       cache_dir: Path | None = None) -> Judgment:
+    """Transcribe, grab frames and ask the AI editor. Renders nothing.
+    `eval` calls this directly, so it measures the same judgment live uses."""
     s = cfg.settings
     timings: dict[str, float] = {}
     info = await asyncio.to_thread(ff.probe, job.snapshot_path)
@@ -189,18 +224,36 @@ async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | No
         stream_title=job.stream_title, peak_offset_s=job.peak_offset_s, hype_peak=job.hype_peak,
         chat_z=job.chat_z, audio_z=job.audio_z, motion_z=job.motion_z, start_s=start, end_s=end,
         quality_flags=flags, words=transcript.words, chat_sample=job.chat_sample,
-        snapshot_dur=snapshot_dur, taste=taste_examples(db), frames=stills,
+        snapshot_dur=snapshot_dur, taste=taste_examples(db) if taste is None else taste, frames=stills,
         context_lines=job.context_lines, viewer_titles=job.viewer_titles, signals=job.signals,
-        strong=job.strong)
+        strong=job.strong, cache_dir=cache_dir)
     try:
         result = await rank(ctx, cfg, db)
+    except NotJudged:
+        _record_judgment(db, job, ctx.usage, None)
+        raise
     finally:
         shutil.rmtree(stills_dir, ignore_errors=True)
     timings["rank"] = round(time.time() - t, 2)
 
     score = max(0.0, result.score - FLAG_PENALTY * len(flags))
     rejected = result.verdict.lower() == "skip" or score < s.rank.min_score_to_render
-    if rejected and not job.force:
+    judgment = Judgment(result, score, rejected, start, end, window_reason, flags, transcript, info, timings,
+                        ctx.usage)
+    _record_judgment(db, job, ctx.usage, judgment)
+    return judgment
+
+
+async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | None:
+    """Returns the saved clip row, or None when the clip scored too low to render.
+    Raises NotJudged when the AI editor gave no verdict; nothing is rendered then,
+    not even for a forced job."""
+    s = cfg.settings
+    j = await judge_moment(job, cfg, db)
+    result, score, start, end, window_reason = j.result, j.score, j.start, j.end, j.window_reason
+    transcript, info, timings, flags = j.transcript, j.info, j.timings, j.flags
+    snapshot_dur = info["duration"]
+    if j.rejected and not job.force:
         log.info("SKIP %s: score %.0f (%s) | %s | %s", job.streamer, score, result.verdict,
                  result.what_happens or "-", result.reason)
         if job.moment_id:
@@ -247,6 +300,8 @@ async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | No
         content_box_json=list(box), framing=f"{'full' if full_view else 'center'} ({framing_by})")
     if job.moment_id:
         db.update("moments", job.moment_id, status="rendered")
+    if job.candidate_id:
+        db.update("candidates", job.candidate_id, step="rendered", clip_id=clip_id)
     log.info("clip %d ready: %s | score %.0f | %s | %.1fs after edits (%d pieces) | %.0fs after the moment",
              clip_id, result.title, score, rendered.layout, rendered.duration, len(plan),
              timings["total_since_moment"])

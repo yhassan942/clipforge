@@ -208,7 +208,11 @@ Recording is a stream copy, so the CPU cost per stream is low. Bandwidth is roug
 clipforge/
 ├── cli.py               Typer CLI: setup, doctor, start, replay, longcut, watchlist verify
 ├── supervisor.py        Top-level orchestration: sessions, priority job queue, worker pool, stats
-├── session.py           One live stream: recorder + chat + signals + detector + evidence gate
+├── session.py           One live stream: recorder + chat + viewer clips, feeding the gate
+├── gate.py              Detector and evidence rules, shared by live and replay
+├── testset.py           Picks and splits the moments to label
+├── label.py             The labeling page (`clipforge label`)
+├── evaluate.py          Precision, recall and cost against the labels (`clipforge eval`)
 ├── capture.py           streamlink → ffmpeg ring buffer on a wall clock; stall detection
 ├── chat.py              Twitch IRC, Kick websocket, YouTube chat readers
 ├── signals.py           Chat filtering, robust z-scores, hype fusion

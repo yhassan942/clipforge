@@ -179,6 +179,43 @@ def replay(
         typer.echo(f"  [{clip['score']:.0f}] {clip['title']}\n        {clip['file_path']}")
 
 
+@app.command()
+def label(port: int = typer.Option(8001, help="Local port for the page.")) -> None:
+    """Open the labeling page: watch moments and mark them good, bad or skip."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+    from fastapi import FastAPI
+
+    from .db import Database
+    from .label import label_router
+
+    cfg = get_config()
+    page = FastAPI(docs_url=None, redoc_url=None)
+    page.include_router(label_router(Database(cfg.path("clipforge.db")), cfg))
+    url = f"http://127.0.0.1:{port}/label"
+    typer.echo(f"Labeling page: {url}  (Ctrl+C to stop; labels are saved as you go)")
+    threading.Timer(1.0, webbrowser.open, [url]).start()
+    uvicorn.run(page, host="127.0.0.1", port=port, log_level="warning")
+
+
+@app.command("eval")
+def eval_command(
+    split: str = typer.Option("tune", help="'tune', or 'holdout' (only when a stage asks for it)."),
+    max_cost: float = typer.Option(1.0, help="Refuse to start if the AI calls could cost more than this (USD)."),
+) -> None:
+    """Measure precision and recall against your labels. Repeat runs are free."""
+    from .db import Database
+    from .evaluate import report, run_eval
+
+    if split not in ("tune", "holdout"):
+        raise typer.BadParameter("use tune or holdout")
+    cfg = get_config()
+    setup_logging(cfg.path("logs"))
+    typer.echo(report(asyncio.run(run_eval(cfg, Database(cfg.path("clipforge.db")), split, max_cost=max_cost))))
+
+
 @app.command("youtube-connect")
 def youtube_connect() -> None:
     """Log in to YouTube once so approved clips upload automatically."""

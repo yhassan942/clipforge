@@ -4,17 +4,7 @@ Detection runs a few seconds behind real time (`LAG`). Audio and motion are
 only known once a segment finishes, so looking slightly into the past means
 all three signals are present for every second that gets judged.
 
-A detector peak is only a candidate. Before any GPU time is spent, the
-session waits a few seconds and checks for evidence that something
-entertaining happened, from independent sources:
-- viewers clipping it themselves (Twitch clips API),
-- the streamer reacting out loud ("clip that", "no way", laughing),
-- the streamer's voice spiking,
-- chat reacting (laughing or shocked, not just typing fast),
-- a sharp change on screen.
-"Clip that" or several viewer clips at once pass on their own. Otherwise
-two signals must agree. Viewer clips can also start a candidate by
-themselves, which catches moments the detector missed.
+What counts as a moment is decided in gate.py, which replay uses too.
 """
 from __future__ import annotations
 
@@ -29,53 +19,34 @@ from .capture import Recorder, snapshot, wait_for_coverage
 from .chat import kick_chat, twitch_chat, youtube_chat
 from .config import Config
 from .db import Database
-from .detect import MomentDetector, MomentTrigger, calibrate_threshold
-from .live_transcript import RollingTranscript, shared as live_transcriber
+from .detect import MomentTrigger
+from .gate import MomentGate
+from .live_transcript import shared as live_transcriber
 from .pipeline.process import MomentJob
-from .signals import SignalEngine
 from .util import ffmpeg as ff
 from .util.log import get_logger
 from .watch import LiveStatus
 
 log = get_logger("session")
 STALL_SECONDS = 15
-VIEWER_WINDOW = (-15, 75)      # viewer clips made this long before/after a peak count for it
-VIEWER_CLUSTER_S = 90
-CUE_WINDOW = (-12, 8)
-REQUEST_WINDOW = (-20, 10)
-NEAR_S = 5
-CONTEXT_S = 120
-
-
-def parse_time(text: str) -> float:
-    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 
 
 def rfc3339(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-class ChannelSession:
+class ChannelSession(MomentGate):
     def __init__(self, status: LiveStatus, cfg: Config, db: Database,
                  submit: Callable[[MomentJob], Awaitable[None]], *, twitch=None,
                  stats: Counter | None = None):
-        self.status = status
-        self.cfg = cfg
+        super().__init__(status, cfg, started=time.time(), stats=stats)
         self.db = db
         self.submit = submit
         s = cfg.settings
-        self.lag = s.buffer.segment_seconds + 4
         safe = f"{status.platform}_{status.handle.lower()}"
         self.dir: Path = cfg.path("buffers", f"{safe}_{int(time.time())}")
         self.recorder = Recorder(status.url, self.dir, segment_seconds=s.buffer.segment_seconds,
                                  ring_segments=s.buffer.ring_segments, max_height=s.buffer.max_height)
-        self.engine = SignalEngine(cfg.hype_tokens, s.detection.weights, s.detection.baseline_window_s)
-        self.detector = MomentDetector(
-            status.threshold or s.detection.default_threshold, s.detection.settle_seconds,
-            s.detection.cooldown_seconds, s.detection.min_session_age_s)
-        self.started = time.time()
-        self.chat_messages = 0
-        self.last_hype = 0.0
         self.session_id = db.insert("sessions", streamer=status.streamer, platform=status.platform,
                                     handle=status.handle, title=status.title, category=status.category,
                                     buffer_dir=str(self.dir), status="live", started_at=self.started)
@@ -84,14 +55,7 @@ class ChannelSession:
         self._quiet_until = 0.0
         self._jobs: set[asyncio.Task] = set()
         self.twitch = twitch
-        self.stats = stats if stats is not None else Counter()
-        self.transcript = RollingTranscript()
         self.listening = s.signals.live_transcript
-        self.viewer_clips: dict[str, dict] = {}     # id -> {"ts", "title", "views"}
-        self._claimed_clips: set[str] = set()
-        self._accepted: list[float] = []            # peaks that became candidates
-        self._pending: list[float] = []             # peaks waiting for evidence
-        self._clip_api_delay: float | None = None
 
     def _spawn(self, coro) -> None:
         # Keep a reference so the task is not garbage-collected mid-run.
@@ -159,7 +123,6 @@ class ChannelSession:
 
     async def _detect_loop(self) -> None:
         cursor = int(time.time()) - self.lag
-        last_calibration = time.time()
         while not self._stopped:
             try:
                 target = int(time.time()) - self.lag
@@ -172,24 +135,10 @@ class ChannelSession:
                     self._quiet_until = time.time() + self.lag + 20
                 while cursor < target:
                     cursor += 1
-                    # With no chat arriving, score on audio and motion alone.
-                    self.engine.has_chat = self.chat_messages > 0
-                    hype = self.engine.hype(cursor)
-                    self.last_hype = hype
-                    chat_z, audio_z, motion_z = self.engine.z_scores(cursor)
-                    trigger = self.detector.on_tick(
-                        cursor, hype, {"chat_z": chat_z, "audio_z": audio_z, "motion_z": motion_z})
+                    trigger = self.tick(cursor)
                     if trigger and time.time() >= self._quiet_until:
                         self._spawn(self._consider(trigger))
-                if time.time() - last_calibration > 600 and self.status.threshold is None:
-                    last_calibration = time.time()
-                    d = self.cfg.settings.detection
-                    self.detector.threshold = calibrate_threshold(
-                        list(self.engine.hype_history.values()), d.default_threshold, d.max_triggers_per_hour)
-                self.engine.prune(cursor - 1200)
-                self.transcript.prune(cursor - 1200)
-                self._accepted = [t for t in self._accepted if t > cursor - 1200]
-                self.viewer_clips = {k: v for k, v in self.viewer_clips.items() if v["ts"] > cursor - 1800}
+                self.maintain(cursor, time.time())
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -222,159 +171,38 @@ class ChannelSession:
                 log.warning("%s viewer clips poll failed: %s", self.status.key, exc)
             await asyncio.sleep(poll)
 
-    def add_viewer_clips(self, items: list[dict], now: float) -> list[dict]:
-        fresh = []
-        for item in items:
-            cid = item.get("id")
-            if not cid or cid in self.viewer_clips:
-                continue
-            try:
-                ts = parse_time(item["created_at"])
-            except (KeyError, ValueError):
-                continue
-            clip = {"ts": ts, "title": item.get("title", "").strip(), "views": int(item.get("view_count", 0))}
-            self.viewer_clips[cid] = clip
-            fresh.append(clip)
-            if self._clip_api_delay is None:
-                self._clip_api_delay = now - ts
-                log.info("%s: viewer clips show up in the API about %.0fs after they are made",
-                         self.status.key, self._clip_api_delay)
-        return fresh
-
-    def viewer_baseline(self, now: float) -> float:
-        """Usual viewer clips per 90 seconds on this stream, from clips more
-        than 2 minutes old (so a burst does not raise its own bar)."""
-        lo, hi = max(self.started - 60, now - 1200), now - 120
-        if hi - lo < 300:
-            return 0.0
-        n = sum(1 for c in self.viewer_clips.values() if lo <= c["ts"] < hi)
-        return n / ((hi - lo) / VIEWER_CLUSTER_S)
-
-    def viewer_strength(self, n: int, now: float) -> str | None:
-        sig = self.cfg.settings.signals
-        base = self.viewer_baseline(now)
-        if n >= max(sig.viewer_clip_consensus, 3 * base):
-            return "strong"
-        if n >= max(1, 2 * base):
-            return "weak"
-        return None
-
-    def viewers_near(self, peak: float) -> list[dict]:
-        return sorted((c for c in self.viewer_clips.values()
-                       if peak + VIEWER_WINDOW[0] <= c["ts"] <= peak + VIEWER_WINDOW[1]), key=lambda c: c["ts"])
-
     def _check_viewer_clusters(self) -> None:
-        """Viewer clips no candidate explains become a candidate of their own."""
-        ids = sorted((cid for cid in self.viewer_clips if cid not in self._claimed_clips),
-                     key=lambda cid: self.viewer_clips[cid]["ts"])
-        now = time.time()
-        while ids:
-            first = self.viewer_clips[ids[0]]["ts"]
-            group = [cid for cid in ids if self.viewer_clips[cid]["ts"] <= first + VIEWER_CLUSTER_S]
-            ids = ids[len(group):]
-            peak = first - 6        # people hit "clip" a few seconds after the moment
-            if self._near_candidate(peak):
-                self._claimed_clips.update(group)
-                continue
-            if not self.viewer_strength(len(group), now):
-                continue
-            if peak < now - self.cfg.settings.buffer.ring_segments * self.cfg.settings.buffer.segment_seconds + 60:
-                self._claimed_clips.update(group)        # already out of the buffer
-                continue
-            self._claimed_clips.update(group)
-            self.stats["viewer_clip_triggers"] += 1
-            trigger = MomentTrigger(int(peak) - 2, int(peak), int(peak) + 2, self.last_hype,
-                                    components={"viewer_clips": len(group)}, reason="viewer_clips")
+        for trigger in self.viewer_triggers(time.time()):
             self._spawn(self._consider(trigger))
-
-    # ---- evidence ------------------------------------------------------
-
-    def _near_candidate(self, peak: float) -> bool:
-        gap = self.cfg.settings.detection.min_gap_seconds
-        return any(abs(peak - t) < gap for t in self._accepted + self._pending)
-
-    def evidence(self, peak: float, now: float | None = None) -> dict:
-        """What says this moment is worth a look. Returns
-        {"passed", "strong", "kinds", "lines", "viewer_titles"}."""
-        sig = self.cfg.settings.signals
-        d = self.cfg.settings.detection
-        now = time.time() if now is None else now
-        kinds: list[str] = []
-        lines: list[str] = []
-        strong = False
-
-        clips = self.viewers_near(peak)
-        level = self.viewer_strength(len(clips), now) if clips else None
-        if level:
-            kinds.append("viewer_clips")
-            strong |= level == "strong"
-            lines.append(f"{len(clips)} viewer(s) clipped this themselves "
-                         f"(this stream usually gets {self.viewer_baseline(now):.1f} per 90s)")
-
-        cues = self.transcript.find_cues(peak + REQUEST_WINDOW[0], peak + REQUEST_WINDOW[1])
-        requests = [c for c in cues if c.kind == "clip_request"]
-        reactions = [c for c in cues if c.kind == "reaction" and peak + CUE_WINDOW[0] <= c.ts <= peak + CUE_WINDOW[1]]
-        if requests:
-            kinds.append("clip_request")
-            strong = True
-            lines.append(f'the streamer said "{requests[0].phrase}"')
-        if reactions:
-            kinds.append("speech")
-            phrases = list(dict.fromkeys(c.phrase for c in reactions))[:4]
-            lines.append("the streamer reacted: " + ", ".join(f'"{p}"' for p in phrases))
-
-        zs = [self.engine.z_scores(int(peak) + k) for k in range(-NEAR_S, NEAR_S + 1)]
-        voice = max((z[1] for z in zs), default=0.0)
-        motion = max((z[2] for z in zs), default=0.0)
-        chat_z = max((z[0] for z in zs), default=0.0)
-        if voice >= sig.voice_z:
-            kinds.append("voice")
-            lines.append(f"the streamer got loud (loudness spike {voice:.1f})")
-        share = self.engine.chat.reaction_share(int(peak)) if self.chat_messages else 0.0
-        if share >= d.min_reaction_share and chat_z >= sig.chat_z:
-            kinds.append("chat")
-            lines.append(f"chat reacted: {share:.0%} of messages laughing or shocked (chat spike {chat_z:.1f})")
-        if motion >= sig.motion_z:
-            kinds.append("motion")
-            lines.append(f"sharp change on screen (motion spike {motion:.1f})")
-
-        passed = strong or len(kinds) >= sig.min_signals
-        return {"passed": passed, "strong": strong, "kinds": kinds, "lines": lines,
-                "viewer_titles": [c["title"] for c in clips if c["title"]]}
 
     async def _consider(self, trigger: MomentTrigger) -> None:
         """Wait for reactions to land, then clip only if the evidence agrees."""
-        peak = float(trigger.peak_ts)
-        if self._near_candidate(peak):
-            self.stats["same_moment"] += 1
-            log.info("%s: skipped, same moment as a recent candidate", self.status.key)
+        if not self.open_candidate(trigger):
+            self._record(trigger, "same_moment")
             return
-        self._pending.append(peak)
         try:
-            wait = peak + self.cfg.settings.signals.evidence_wait_s - time.time()
+            wait = trigger.peak_ts + self.cfg.settings.signals.evidence_wait_s - time.time()
             if wait > 0:
                 await asyncio.sleep(wait)
-            ev = self.evidence(peak)
-        finally:
-            self._pending.remove(peak)
-        if not ev["passed"]:
-            self.stats["no_evidence"] += 1
-            log.info("%s: no clip, not enough evidence at peak (%s)", self.status.key,
-                     ", ".join(ev["kinds"]) or "nothing but the detector")
-            return
-        if self._near_candidate(peak):
-            self.stats["same_moment"] += 1
-            return
-        self._accepted.append(peak)
-        self.stats["candidates"] += 1
-        log.info("%s: CANDIDATE (%s) %s", self.status.key, trigger.reason, " | ".join(ev["lines"]))
-        await self._handle_trigger(trigger, evidence=ev)
+        except asyncio.CancelledError:
+            self._pending.remove(float(trigger.peak_ts))
+            raise
+        step, ev = self.decide(trigger, time.time())
+        cid = self._record(trigger, step, ev)
+        if step == "passed":
+            ev["candidate_id"] = cid
+            await self._handle_trigger(trigger, evidence=ev)
+
+    def _record(self, trigger: MomentTrigger, step: str, ev: dict | None = None) -> int:
+        return self.db.insert("candidates", source="live", session_id=self.session_id,
+                              **self.candidate_fields(trigger, step, ev))
 
     async def _handle_trigger(self, trigger: MomentTrigger, force: bool = False,
                               evidence: dict | None = None) -> None:
         """Cut a snapshot around the moment and hand it to the clip pipeline."""
         c = self.cfg.settings.clip
         st = self.status
+        cid = (evidence or {}).get("candidate_id") or self._record(trigger, "passed", evidence)
         t0, t1 = trigger.peak_ts - c.pre_roll_s, trigger.peak_ts + c.post_roll_s
         moment_id = self.db.insert("moments", session_id=self.session_id, peak_ts=trigger.peak_ts,
                                    hype_peak=trigger.peak_value, components_json=trigger.components,
@@ -389,21 +217,12 @@ class ChannelSession:
             result = None
         if not result:
             self.db.update("moments", moment_id, status="error")
+            self.db.update("candidates", cid, step="snapshot_failed", moment_id=moment_id)
             return
         path, wall_start = result
-        comp = trigger.components
-        ev = evidence or {}
-        await self.submit(MomentJob(
-            streamer=st.streamer, platform=st.platform, handle=st.handle, snapshot_path=path,
-            peak_offset_s=max(0.0, trigger.peak_ts - wall_start), tier=st.priority,
-            category=st.category, stream_title=st.title, hype_peak=trigger.peak_value,
-            chat_z=comp.get("chat_z", 0.0), audio_z=comp.get("audio_z", 0.0),
-            motion_z=comp.get("motion_z", 0.0),
-            chat_sample=self.engine.chat.timeline(t0, t1, wall_start),
-            moment_ts=float(trigger.peak_ts), moment_id=moment_id, reason=trigger.reason, force=force,
-            signals=ev.get("lines", []), signal_kinds=ev.get("kinds", []), strong=ev.get("strong", False),
-            viewer_titles=ev.get("viewer_titles", []),
-            context_lines=self.transcript.lines(wall_start - CONTEXT_S, wall_start, wall_start)))
+        self.db.update("candidates", cid, step="queued", moment_id=moment_id)
+        await self.submit(self.make_job(trigger, path, wall_start, evidence, moment_id=moment_id,
+                                        candidate_id=cid, force=force))
 
     async def manual_clip(self, last_seconds: float = 40) -> None:
         """Clip the last N seconds right now (the !clip command)."""
