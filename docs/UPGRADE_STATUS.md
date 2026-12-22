@@ -1,6 +1,6 @@
 # Upgrade status
 
-**Current stage:** 1, code done. Waiting for labels (`clipforge label`), chat logs, then the baseline.
+**Current stage:** 1, code done. Waiting for labels (`clipforge label`), then the baseline.
 Stage 0 finished in `53ca569`.
 
 ## Numbers
@@ -19,9 +19,10 @@ Stage 0 finished in `53ca569`.
 - No verdict, no render, also for `!clip` and `replay --force`. Pillow measures text.
 
 ## Open
-- **Chat.** 57 of the 87 automatic moments from Nov 16 needed chat to reach the threshold; 30 did
-  not. Without chat logs, replay misses moments live would find. `chat_downloader` no longer works with Twitch VODs. TwitchDownloader
-  (free, MIT) needs the owner's OK. lacy, plaqueboymax, angryginge13 and wehoopinx have no VOD left.
+- **Chat.** 57 of the 87 automatic moments from Nov 16 needed chat to trigger. TwitchDownloaderCLI
+  1.56.7 (owner approved, hash checked, in `data/tools`) recovered it for 20 of 32 recordings. None for
+  lacy, plaqueboymax, angryginge13, wehoopinx: their VODs are gone. `eval` counts moments without chat.
+- Replay with chat found 4 of 6 live moments in the tuning recordings measured so far.
 - When the recorder restarts, a snapshot across the gap has its peak time shifted, live too.
 - Facecam crop is loose on some streams (Stage 4). Held moments are lost on a restart.
 - Owner's earlier edits (Just Chatting) are in `git stash` on `phase-1`.
