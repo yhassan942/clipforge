@@ -130,7 +130,7 @@ def test_clip_that_passes_alone(sup):
 
 def test_voice_and_motion_together_pass(sup):
     s = make_session(sup)
-    s.engine.z_scores = lambda sec: (0.0, 3.1, 5.0) if sec == 1001 else (0.0, 0.0, 0.0)
+    s.engine.z_scores = lambda sec: (0.0, 3.1, 5.0) if 999 <= sec <= 1003 else (0.0, 0.0, 0.0)
     ev = s.evidence(1000, now=1030)
     assert ev["passed"] and set(ev["kinds"]) == {"voice", "motion"}
 

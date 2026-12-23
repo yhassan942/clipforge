@@ -237,6 +237,14 @@ class SignalEngine:
         self.hype_history[sec] = value
         return value
 
+    def sustained(self, sec: int, seconds: int) -> tuple[float, float, float]:
+        """(chat, audio, motion) for the reaction ending at `sec`. Chat and
+        audio are averaged over the last few seconds, so a laugh that lasts
+        beats a door slam. Motion takes the highest second: a cut is instant."""
+        z = [self.z_scores(s) for s in range(sec - seconds + 1, sec + 1)]
+        return (sum(max(v[0], 0.0) for v in z) / seconds, sum(max(v[1], 0.0) for v in z) / seconds,
+                max(v[2] for v in z))
+
     def prune(self, before_sec: int) -> None:
         """Drop data older than the baseline needs, to bound memory."""
         self.chat.prune(before_sec)

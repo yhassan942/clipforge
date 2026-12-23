@@ -32,9 +32,13 @@ DEFAULT_CUES = {
     "reactions": ["no way", "bro what", "what the", "oh my god", "oh my gosh", "are you serious", "i'm crying",
                   "im crying", "i'm dead", "im dead", "what just happened", "did you see that", "let's go",
                   "lets go", "holy", "haha", "hahaha", "are you kidding", "no no no", "oh no", "yo what",
-                  "what was that", "bro", "wait what", "i can't", "i cant", "dude", "nah", "scream",
-                  "laughs", "laughing", "screams"],
+                  "what was that", "bro", "wait what", "i can't", "i cant", "dude", "nah"],
 }
+# Words that may surround a cue without turning it into an ordinary sentence.
+_FILLER = set("bro yo oh man dude chat guys wait what no nah okay ok yeah my god hey holy".split())
+_ASKING = _FILLER | set("can could you someone somebody please right now for me us that this it".split())
+_PAUSE_S = 0.6
+_STOP = re.compile(r"[.!?,…]+[\"'”’]*$")
 _NORM = re.compile(r"[^a-z0-9' ]+")
 
 
@@ -89,8 +93,24 @@ class RollingTranscript:
             out.append(f"[{start - origin:+.0f}s] {' '.join(current)}")
         return out
 
+    @staticmethod
+    def _utterance(words: list[Word], i: int, end: int, *, punctuation: bool) -> tuple[int, int]:
+        """The stretch of speech around words[i:end], up to the nearest pause
+        (or punctuation mark) on each side."""
+        def breaks(k: int) -> bool:         # between word k and word k + 1
+            return (words[k + 1].start - words[k].end >= _PAUSE_S
+                    or punctuation and bool(_STOP.search(words[k].w.strip())))
+        while i > 0 and not breaks(i - 1):
+            i -= 1
+        while end < len(words) and not breaks(end - 1):
+            end += 1
+        return i, end
+
     def find_cues(self, t0: float, t1: float) -> list[Cue]:
-        words = self.between(t0, t1)
+        """Cues said as a short reaction of their own. The same words inside a
+        sentence ("what the guy said was") are just talking."""
+        # Look a little wider, or a sentence cut by the window would look short.
+        words = self.between(t0 - 5, t1 + 5)
         tokens = [_norm(w.w) for w in words]
         found: list[Cue] = []
         for kind, phrases in (("clip_request", self.cues["clip_requests"]), ("reaction", self.cues["reactions"])):
@@ -100,11 +120,14 @@ class RollingTranscript:
                 for i in range(len(tokens) - n + 1):
                     if [t.strip("'") for t in tokens[i:i + n]] != [p.strip("'") for p in parts]:
                         continue
-                    if phrase in self._solo_only and kind == "reaction":
-                        before = words[i - 1].end if i > 0 else -1e9
-                        after = words[i + n].start if i + n < len(words) else 1e9
-                        if words[i].start - before < 0.6 or after - words[i + n - 1].end < 0.6:
-                            continue
+                    if words[i + n - 1].end <= t0 or words[i].start >= t1:
+                        continue
+                    # "Bro, listen" is how people talk, so a comma does not set these words apart.
+                    solo = kind == "reaction" and phrase in self._solo_only
+                    a, b = self._utterance(words, i, i + n, punctuation=not solo)
+                    allowed = set(parts) | (set() if solo else _ASKING if kind == "clip_request" else _FILLER)
+                    if not set(tokens[a:b]) <= allowed:
+                        continue
                     found.append(Cue(words[i].start, kind, phrase))
         found.sort(key=lambda c: c.ts)
         return found

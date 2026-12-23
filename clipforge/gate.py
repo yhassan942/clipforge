@@ -4,11 +4,10 @@ Live sessions and replay share this class, so an offline test takes exactly
 the decisions a live stream would. It never reads the clock: the caller passes
 the time in, which is real time when live and recorded time in a replay.
 
-A detector peak is only a candidate. It needs evidence that something
-entertaining happened, from independent sources: viewers clipping it, the
-streamer reacting out loud, a voice spike, chat reacting, or a sharp change on
-screen. "Clip that" or several viewer clips pass on their own, otherwise two
-signals must agree.
+A detector peak is only a candidate. It needs evidence from different groups:
+the streamer (voice and words), the audience (chat and viewer clips) or the
+screen (motion). A loud "oh my god" is one voice, so it is one group. "Clip
+that" or a burst of viewer clips passes on its own.
 """
 from __future__ import annotations
 
@@ -29,7 +28,8 @@ VIEWER_WINDOW = (-15, 75)      # viewer clips made this long before/after a peak
 VIEWER_CLUSTER_S = 90
 CUE_WINDOW = (-12, 8)
 REQUEST_WINDOW = (-20, 10)
-NEAR_S = 5
+GROUPS = {"speech": "streamer", "voice": "streamer", "chat": "audience", "viewer_clips": "audience",
+          "motion": "screen", "clip_request": "streamer"}
 CONTEXT_S = 120
 CALIBRATE_EVERY_S = 600
 
@@ -66,7 +66,13 @@ class MomentGate:
         """Judge one second. Its audio, motion and chat must already be in."""
         # With no chat arriving, score on audio and motion alone.
         self.engine.has_chat = self.chat_messages > 0
-        self.last_hype = self.engine.hype(cursor)
+        # Hype is the usual mix, or any one signal on its own scale, whichever
+        # is higher: a mix alone hides a moment that shows in one place only.
+        d, sig = self.cfg.settings.detection, self.cfg.settings.signals
+        chat, audio, motion = self.engine.sustained(cursor, sig.sustain_s)
+        alone = max(chat / sig.chat_z, audio / sig.voice_z, motion / sig.motion_z)
+        self.last_hype = max(self.engine.hype(cursor), d.default_threshold * alone)
+        self.engine.hype_history[cursor] = self.last_hype       # calibration must see the same scale
         chat_z, audio_z, motion_z = self.engine.z_scores(cursor)
         return self.detector.on_tick(cursor, self.last_hype,
                                      {"chat_z": chat_z, "audio_z": audio_z, "motion_z": motion_z})
@@ -115,6 +121,10 @@ class MomentGate:
 
     def viewer_strength(self, n: int, now: float) -> str | None:
         sig = self.cfg.settings.signals
+        if now - 120 - max(self.started - 60, now - 1200) < 300:
+            # No usual rate yet: a big audience makes a few clips of anything.
+            need = max(sig.early_viewer_clips, self.status.viewers / sig.viewers_per_clip)
+            return "strong" if n >= need else None
         base = self.viewer_baseline(now)
         if n >= max(sig.viewer_clip_consensus, 3 * base):
             return "strong"
@@ -186,14 +196,15 @@ class MomentGate:
             phrases = list(dict.fromkeys(c.phrase for c in reactions))[:4]
             lines.append("the streamer reacted: " + ", ".join(f'"{p}"' for p in phrases))
 
-        zs = [self.engine.z_scores(int(peak) + k) for k in range(-NEAR_S, NEAR_S + 1)]
-        voice = max((z[1] for z in zs), default=0.0)
-        motion = max((z[2] for z in zs), default=0.0)
-        chat_z = max((z[0] for z in zs), default=0.0)
+        # Only seconds that have already arrived: a score is kept once computed.
+        w = sig.reaction_window_s
+        ends = range(int(peak) - w, max(int(peak), min(int(peak) + w, int(now) - self.lag)) + 1)
+        levels = [self.engine.sustained(t, sig.sustain_s) for t in ends]
+        chat_z, voice, motion = (max(v[i] for v in levels) for i in range(3))
         if voice >= sig.voice_z:
             kinds.append("voice")
-            lines.append(f"the streamer got loud (loudness spike {voice:.1f})")
-        share = self.engine.chat.reaction_share(int(peak)) if self.chat_messages else 0.0
+            lines.append(f"the streamer got loud (loudness {voice:.1f} over {sig.sustain_s}s)")
+        share = max(self.engine.chat.reaction_share(t) for t in ends) if self.chat_messages else 0.0
         if share >= d.min_reaction_share and chat_z >= sig.chat_z:
             kinds.append("chat")
             lines.append(f"chat reacted: {share:.0%} of messages laughing or shocked (chat spike {chat_z:.1f})")
@@ -201,7 +212,7 @@ class MomentGate:
             kinds.append("motion")
             lines.append(f"sharp change on screen (motion spike {motion:.1f})")
 
-        passed = strong or len(kinds) >= sig.min_signals
+        passed = strong or len({GROUPS[k] for k in kinds}) >= sig.min_signals
         return {"passed": passed, "strong": strong, "kinds": kinds, "lines": lines,
                 "viewer_titles": [c["title"] for c in clips if c["title"]]}
 

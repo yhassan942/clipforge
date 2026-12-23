@@ -204,6 +204,7 @@ def label(port: int = typer.Option(8001, help="Local port for the page.")) -> No
 def eval_command(
     split: str = typer.Option("tune", help="'tune', or 'holdout' (only when a stage asks for it)."),
     max_cost: float = typer.Option(1.0, help="Refuse to start if the AI calls could cost more than this (USD)."),
+    gate_only: bool = typer.Option(False, "--gate-only", help="Test only the free steps, without the AI."),
 ) -> None:
     """Measure precision and recall against your labels. Repeat runs are free."""
     from .db import Database
@@ -213,7 +214,8 @@ def eval_command(
         raise typer.BadParameter("use tune or holdout")
     cfg = get_config()
     setup_logging(cfg.path("logs"))
-    typer.echo(report(asyncio.run(run_eval(cfg, Database(cfg.path("clipforge.db")), split, max_cost=max_cost))))
+    typer.echo(report(asyncio.run(run_eval(cfg, Database(cfg.path("clipforge.db")), split, max_cost=max_cost,
+                                    gate_only=gate_only))))
 
 
 @app.command("youtube-connect")

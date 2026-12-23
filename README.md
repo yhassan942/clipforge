@@ -89,12 +89,12 @@ The first version clipped whenever chat got fast, and the clips were dull. Fast 
 | --- | --- | --- |
 | Viewer clips | Twitch Clips API, polled every 30 s, compared with this stream's normal clip rate | Burst = passes alone |
 | "Clip that" | Live transcript of every segment | Passes alone |
-| Streamer reaction ("no way", laughing, screaming) | Live transcript, phrase list in `config/speech_cues.yaml` | One signal |
+| Streamer reaction ("no way", "oh my god") said on its own, not mid-sentence | Live transcript, phrase list in `config/speech_cues.yaml` | One signal |
 | Voice spike | Loudness z-score near the peak | One signal |
 | Chat reacting, not just fast | Share of laughing or shocked messages, plus chat z-score | One signal |
 | Sharp change on screen | Keyframe motion z-score | One signal |
 
-Two of the single signals must agree. A burst of viewer clips that no candidate explains starts a candidate by itself, which catches moments the detector missed.
+Otherwise two different groups must agree: the streamer (voice and words), the audience (chat and viewer clips) or the screen (motion). A loud "oh my god" is one voice, so it counts once. Voice and chat are averaged over five seconds, so a lone spike counts less. A burst of viewer clips that no candidate explains starts a candidate by itself, which catches moments the detector missed.
 
 ### 4. Sharing one GPU between live listening and clip jobs
 Whisper transcribes every 10-second segment of every stream, so the system can hear the streamer react, and it also transcribes each clip in full. Both use one loaded model. Clip jobs register intent before they wait for the GPU, and the live transcriber yields while any clip job is waiting. When the live transcriber falls behind, it drops old segments per stream rather than building a backlog, because fresh speech is worth more than complete speech. On a CPU-only machine it switches itself off.

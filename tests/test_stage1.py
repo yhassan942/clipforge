@@ -28,8 +28,8 @@ def iso(ts):
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def recording(name="r", loud=(300,), said=(), clips=(), chat=(), minutes=10, handle="lacy", base=T0):
-    """A quiet stream with loud spikes, spoken lines and viewer clips at given seconds."""
+def recording(name="r", loud=(300,), said=(), clips=(), chat=(), cuts=(), minutes=10, handle="lacy", base=T0):
+    """A quiet stream with loud spikes, spoken lines, screen changes and viewer clips at given seconds."""
     segs = []
     for a in range(0, minutes * 60, 10):
         audio = [-30.0 + (i % 3) * 0.2 for i in range(10)]
@@ -39,7 +39,8 @@ def recording(name="r", loud=(300,), said=(), clips=(), chat=(), minutes=10, han
                     audio[i] = -5.0
         words = [Word(w, t - a + i * 0.3, t - a + i * 0.3 + 0.25) for t, text in said if a <= t < a + 10
                  for i, w in enumerate(text.split())]
-        segs.append(SegmentSignals(base + a, base + a + 10, audio, [1.0] * 10, words))
+        segs.append(SegmentSignals(base + a, base + a + 10, audio,
+                                   [20.0 if a + i in cuts else 1.0 for i in range(10)], words))
     return Recording(name, LiveStatus("Lacy", "twitch", handle, user_id="1"), segs,
                      chat=[(base + t, text, "u") for t, text in chat],
                      viewer_clips=[{"id": f"c{i}", "created_at": iso(base + t), "title": f"t{i}", "view_count": 5}
@@ -53,7 +54,7 @@ def steps(rec, cfg):
 # ---- replay takes the live path -----------------------------------------------------
 
 def test_replay_applies_the_evidence_gate(sup):
-    got = steps(recording(loud=(300, 420), said=[(301, "oh my god")]), sup.cfg)
+    got = steps(recording(loud=(300, 420), said=[(301, "oh my god")], cuts=(302,)), sup.cfg)
     assert [s for _, s in got] == ["passed", "no_evidence"]
     assert abs(got[0][0] - 300) <= 5
 
@@ -90,7 +91,7 @@ def test_replay_gives_the_gate_nothing_from_the_future(sup, monkeypatch):
 def test_live_session_and_replay_decide_the_same(sup, monkeypatch):
     """Feed one recording to a real ChannelSession on a fake clock and to replay."""
     from clipforge import session as session_mod
-    rec = recording(loud=(200, 300, 330, 470), said=[(301, "oh my god"), (471, "clip that")], clips=(302, 306))
+    rec = recording(loud=(200, 300, 330, 470), said=[(301, "oh my god"), (471, "clip that")], clips=(302, 306), cuts=(201,))
     clock = [rec.start]
     monkeypatch.setattr(session_mod.time, "time", lambda: clock[0])
     live = make_session(sup)
@@ -273,8 +274,9 @@ def labeled(sup, api, tmp_path, monkeypatch):
     """Tuning: a good moment that passes, a bad one that passes, a good one the
     gate drops, a good one nothing detected. Plus one held-back moment."""
     src = make_source(tmp_path / "x.mp4")
-    recs = {"r": recording("r", loud=(200, 320, 440), said=[(201, "oh my god"), (321, "oh my god")]),
-            "h": recording("h", loud=(200,), said=[(201, "oh my god")], handle="other")}
+    recs = {"r": recording("r", loud=(200, 320, 440), said=[(201, "oh my god"), (321, "oh my god")],
+                           cuts=(202, 322)),
+            "h": recording("h", loud=(200,), said=[(201, "oh my god")], cuts=(202,), handle="other")}
     for rec in recs.values():
         def cut(t0, t1, out, rec=rec):
             out.parent.mkdir(parents=True, exist_ok=True)

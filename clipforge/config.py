@@ -49,7 +49,11 @@ class SignalsCfg(BaseModel):
     viewer_clip_poll_s: int = 30
     viewer_clip_consensus: int = 2     # this many viewer clips close together = strong evidence
     evidence_wait_s: int = 25          # wait this long after a peak for reactions to land
-    min_signals: int = 2               # independent signals that must agree
+    min_signals: int = 2               # groups (streamer, audience, screen) that must agree
+    early_viewer_clips: int = 3        # with no usual rate yet, a burst needs this many viewer clips...
+    viewers_per_clip: int = 10_000     # ...or one per this many viewers, if that is more
+    sustain_s: int = 5                 # voice and chat are averaged over this long
+    reaction_window_s: int = 10        # look for reactions this long before and after the peak
     live_transcript: bool = True       # transcribe every segment to hear the streamer react
     voice_z: float = 2.5
     chat_z: float = 2.0

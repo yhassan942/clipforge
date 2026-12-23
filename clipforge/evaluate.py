@@ -66,21 +66,27 @@ async def judge(rec: Recording, d: Decision, cfg: Config, db: Database) -> tuple
         "standalone": j.result.standalone, "usage": j.usage}
 
 
-async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: float = 1.0) -> dict:
+async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: float = 1.0,
+                   gate_only: bool = False) -> dict:
     labeled = db.query("SELECT * FROM test_moments WHERE split = ? AND label IN ('good', 'bad') "
                        "ORDER BY recording, peak_ts", (split,))
     info = recording_info(cfg)
     work: list[tuple[dict, Recording, Decision | None]] = []
-    extra = 0
+    extra = passes = 0
+    seconds = 0.0
     for name in sorted({m["recording"] for m in labeled}):
         rec = await asyncio.to_thread(load_recording, name, info[name], cfg)
         _, decisions = await asyncio.to_thread(simulate, rec, cfg)
         mine = [(m, rec, match(m["peak_ts"], decisions)) for m in labeled if m["recording"] == name]
         work += mine
         matched = {id(d) for _, _, d in mine}
+        passes += sum(d.step == "passed" for d in decisions)
+        seconds += rec.end - rec.start
         extra += sum(d.step == "passed" and id(d) not in matched for d in decisions)
 
     passed = [(m, rec, d) for m, rec, d in work if d and d.step == "passed"]
+    if gate_only:
+        passed = []
     if len(passed) * EST_COST_PER_CALL > max_cost:
         raise ValueError(f"{len(passed)} AI calls could cost about ${len(passed) * EST_COST_PER_CALL:.2f}, "
                          f"over the ${max_cost:.2f} limit")
@@ -96,17 +102,19 @@ async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: 
     rows = []
     for m, rec, d in work:
         step, detail = ("detector", {}) if d is None else (d.step, {})
-        if d and d.step == "passed":
+        if id(d) in verdicts:
             step, detail = verdicts[id(d)]
         rows.append({"recording": m["recording"], "channel": m["channel"], "peak_ts": m["peak_ts"],
                      "origin": m["origin"], "label": m["label"], "kind": m["kind"], "step": step,
                      "chat": bool(rec.chat), "signals": d.evidence.get("kinds", []) if d else [],
                      **{k: v for k, v in detail.items() if k != "usage"}})
     usages = [v[1]["usage"] for v in verdicts.values() if "usage" in v[1]]
-    result = {"split": split, **summarize(rows), "passed_unlabeled": extra, "judged": len(usages),
+    result = {"split": split, **summarize(rows), "passed_unlabeled": extra, "gate_only": gate_only,
+              "candidates_per_hour": round(passes / max(seconds / 3600, 1e-9), 1), "judged": len(usages),
               "tokens_per_candidate": round(sum(u["input"] + u["output"] for u in usages) / max(1, len(usages))),
               "cost_per_candidate": round(sum(u["cost"] for u in usages) / max(1, len(usages)), 6), "rows": rows}
-    out = home(cfg) / f"eval_{split}.json"
+    out = home(cfg) / f"{'gate' if gate_only else 'eval'}_{split}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=1), encoding="utf-8")
     # What this run really paid is not part of the result, so repeat runs compare equal.
     result["paid_calls"] = sum(u["calls"] for u in usages)
@@ -117,7 +125,7 @@ async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: 
 def summarize(rows: list[dict]) -> dict:
     good = [r for r in rows if r["label"] == "good"]
     bad = [r for r in rows if r["label"] == "bad"]
-    past_gate = ("kept", "editor", "unjudged")
+    past_gate = ("passed", "kept", "editor", "unjudged")
     return {"good": len(good), "bad": len(bad),
             "kept_good": sum(r["step"] == "kept" for r in good), "kept_bad": sum(r["step"] == "kept" for r in bad),
             "gate_good": sum(r["step"] in past_gate for r in good),
@@ -141,6 +149,10 @@ def report(r: dict) -> str:
              f"Bad moments dropped at: {r['bad_dropped_at'] or 'none'}",
              f"Per judged candidate: {r['tokens_per_candidate']} tokens, ${r['cost_per_candidate']:.5f}",
              f"Passed the gate but not labeled (not judged): {r['passed_unlabeled']}"]
+    if r["gate_only"]:
+        lines = [lines[0], lines[3], f"Good moments lost at: { {k: v for k, v in r['good_lost_at'].items() if k != 'passed'} or 'none'}",
+                 f"Bad moments dropped at: { {k: v for k, v in r['bad_dropped_at'].items() if k != 'passed'} or 'none'}"]
+    lines.append(f"The gate sends {r['candidates_per_hour']} moments per stream-hour to the AI")
     quiet = [x for x in r["rows"] if not x["chat"]]
     if quiet:
         lines.append(f"No chat log for {len(quiet)} of {len(r['rows'])} moments, so chat could not count for them")
