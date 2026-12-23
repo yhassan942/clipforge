@@ -52,6 +52,12 @@ def cfg(tmp_path, monkeypatch):
     config_module.get_config.cache_clear()
 
 
+def strict(cfg):
+    s, d = cfg.settings.signals, cfg.settings.detection
+    s.voice_z, s.motion_z = 2.5, 4.0
+    d.cooldown_seconds, d.min_gap_seconds, d.min_session_age_s, d.max_triggers_per_hour = 90, 60, 120, 6
+
+
 def write_chat(path):
     comments = [{"content_offset_seconds": t + 0.3, "message": {"body": f"hello {t}"}} for t in range(240)]
     for b in BURSTS:
@@ -71,6 +77,10 @@ def test_replay_finds_bursts_and_renders_vertical_clips(video, cfg, tmp_path, mo
     from clipforge.chat import load_chat_file
 
     chat_file = write_chat(tmp_path / "chat.json")
+    shipped = [t.peak_ts for t in find_moments(video, load_chat_file(chat_file), cfg)[0]]
+    assert all(any(b - 2 <= p <= b + 8 for p in shipped) for b in BURSTS)
+    # Written for the strict thresholds; the shipped ones are generous on purpose.
+    strict(cfg)
     triggers, _ = find_moments(video, load_chat_file(chat_file), cfg)
     peaks = [t.peak_ts for t in triggers]
     assert len(peaks) == 2

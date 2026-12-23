@@ -249,6 +249,7 @@ async def replay_file(video: Path, cfg: Config, db: Database, *, streamer: str, 
     picked = sorted(picked, key=lambda d: -d.trigger.peak_value)[:top]
     c = cfg.settings.clip
     clips: list[dict] = []
+    run = f"replay-{time.time()}"
     for i, d in enumerate(sorted(picked, key=lambda d: d.trigger.peak_ts)):
         peak = d.trigger.peak_ts
         job = d.job
@@ -258,6 +259,7 @@ async def replay_file(video: Path, cfg: Config, db: Database, *, streamer: str, 
             db.update("candidates", ids[id(d)], step="snapshot_failed")
             continue
         # Distinct fake timestamps keep each clip in its own output folder.
+        job.footage_ts, job.run = float(peak), run
         job.moment_ts, job.reason, job.force, job.candidate_id = time.time() + i, "replay", force, ids[id(d)]
         try:
             clip = await process_moment(job, cfg, db)

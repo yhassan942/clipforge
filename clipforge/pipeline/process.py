@@ -46,6 +46,8 @@ class MomentJob:
     motion_z: float = 0.0
     chat_sample: list[str] = field(default_factory=list)
     moment_ts: float = field(default_factory=time.time)
+    footage_ts: float | None = None    # where the peak is in a replayed recording; live it is moment_ts
+    run: str = ""                      # one replay's clips are only compared with each other
     moment_id: int | None = None
     reason: str = "auto"
     force: bool = False          # manual clips skip the minimum-score gate
@@ -244,15 +246,39 @@ async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list
     return judgment
 
 
+_made: dict[str, list[tuple[float, float]]] = {}      # stream -> wall-clock ranges already clipped
+
+
+def _stream(job: MomentJob) -> str:
+    return f"{job.platform}:{job.handle}:{job.run}"
+
+
+def _already_clipped(job: MomentJob, t0: float, t1: float) -> bool:
+    """True when at least half of t0..t1 (or of an earlier clip) is in an earlier clip."""
+    return any(min(t1, b) - max(t0, a) >= 0.5 * min(t1 - t0, b - a)
+               for a, b in _made.get(_stream(job), []))
+
+
+def _duplicate(job: MomentJob, db: Database) -> None:
+    log.info("SKIP %s: an earlier clip already shows this moment", job.streamer)
+    if job.moment_id:
+        db.update("moments", job.moment_id, status="discarded")
+    if job.candidate_id:
+        db.update("candidates", job.candidate_id, step="duplicate")
+
+
 async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | None:
     """Returns the saved clip row, or None when the clip scored too low to render.
     Raises NotJudged when the AI editor gave no verdict; nothing is rendered then,
     not even for a forced job."""
     s = cfg.settings
+    peak = job.moment_ts if job.footage_ts is None else job.footage_ts
+    if not job.force and _already_clipped(job, peak - 1, peak + 1):
+        _duplicate(job, db)         # before paying for the AI
+        return None
     j = await judge_moment(job, cfg, db)
     result, score, start, end, window_reason = j.result, j.score, j.start, j.end, j.window_reason
-    transcript, info, timings, flags = j.transcript, j.info, j.timings, j.flags
-    snapshot_dur = info["duration"]
+    transcript, snapshot_dur = j.transcript, j.info["duration"]
     if j.rejected and not job.force:
         log.info("SKIP %s: score %.0f (%s) | %s | %s", job.streamer, score, result.verdict,
                  result.what_happens or "-", result.reason)
@@ -270,6 +296,25 @@ async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | No
         window_reason = "editor's cut"
     payoff = pick_payoff(result.payoff_s, job.peak_offset_s, start, end)
 
+    # Candidates can be seconds apart, so the editor may pick the same footage twice.
+    origin = peak - job.peak_offset_s
+    cut = (origin + start, origin + end)
+    if not job.force and _already_clipped(job, *cut):
+        _duplicate(job, db)
+        return None
+    made = _made.setdefault(_stream(job), [])
+    made[:] = [r for r in made if r[1] > cut[0] - 3600] + [cut]      # claimed now: two workers run at once
+    try:
+        return await _render_moment(job, cfg, db, j, start, end, payoff, window_reason)
+    except BaseException:
+        made.remove(cut)            # a failed or cancelled render must not block the next try
+        raise
+
+
+async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment, start: float, end: float,
+                         payoff: float, window_reason: str) -> dict | None:
+    s, result, score = cfg.settings, j.result, j.score
+    transcript, info, timings, flags = j.transcript, j.info, j.timings, j.flags
     t = time.time()
     plan = await build_edit(job.snapshot_path, start, end, transcript.words, payoff, cfg)
     face = await asyncio.to_thread(detect_facecam, job.snapshot_path)

@@ -13,11 +13,11 @@ detection:
   weights: {chat: 0.5, audio: 0.3, motion: 0.2}
   default_threshold: 3.0
   settle_seconds: 6
-  cooldown_seconds: 90
-  min_session_age_s: 120
-  max_triggers_per_hour: 6       # used by auto-calibration
+  cooldown_seconds: 15           # short on purpose: a long one let a weaker peak hide the real moment
+  min_session_age_s: 60
+  max_triggers_per_hour: 60      # used by auto-calibration
   min_reaction_share: 0.25       # a chat-only spike needs this share of laughing/shocked messages
-  min_gap_seconds: 60            # never clip the same stream twice within this window
+  min_gap_seconds: 15            # moments closer than this are the same candidate
 
 clip:
   pre_roll_s: 45                 # footage before the peak given to the editor to find the setup
@@ -38,9 +38,10 @@ signals:                         # what counts as evidence. Chat speed alone nev
   reaction_window_s: 10          # look for reactions this long before and after the peak
   live_transcript: true          # hear the streamer react ("clip that", "no way", laughing)
   # How far above this stream's normal a signal must be. Each one can open a candidate alone.
-  voice_z: 2.5
+  # Generous on purpose: this step only removes obvious junk (tuned with `clipforge eval --gate-only`).
+  voice_z: 0.7
   chat_z: 2.0
-  motion_z: 4.0
+  motion_z: 1.0
 
 edit:
   jump_cuts: true                # cut dead air

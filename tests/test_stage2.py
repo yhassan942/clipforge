@@ -1,6 +1,7 @@
 """Stage 2: small talk and lone spikes do not reach the AI, and any kind of
 sustained reaction can open a candidate."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,3 +115,49 @@ def test_a_quiet_stream_opens_nothing(sup):
     s = make_session(sup)
     levels(s, chat=0.4, audio=0.3, motion=0.4, at=range(0, 2000))
     assert not any(s.tick(t) for t in range(800, 1040))
+
+
+# ---- close candidates do not become the same clip twice ----------------------------------------
+
+def test_the_same_footage_is_never_clipped_twice(sup, monkeypatch, tmp_path):
+    from clipforge.pipeline import process as pm
+    from clipforge.pipeline.process import MomentJob
+    from clipforge.pipeline.transcribe import Transcript
+    judged, rendered, fail = [], [], []
+
+    async def judge(job, cfg, db):
+        judged.append(job.moment_ts)
+        r = SimpleNamespace(title="t", start_s=30.0, end_s=50.0, payoff_s=45.0, verdict="post", what_happens="", reason="")
+        return SimpleNamespace(result=r, score=90, rejected=False, start=30.0, end=50.0, window_reason="",
+                               transcript=Transcript(words=[]), info={"duration": 57.0})
+
+    async def render(job, *a):
+        await asyncio.sleep(0)
+        if fail:
+            raise fail.pop()
+        rendered.append(job.moment_ts)
+        return {"id": 1}
+    monkeypatch.setattr(pm, "_made", {})
+    monkeypatch.setattr(pm, "judge_moment", judge)
+    monkeypatch.setattr(pm, "_render_moment", render)
+
+    def job(ts, handle="lacy", **kw):
+        return MomentJob(streamer="Lacy", platform="twitch", handle=handle, snapshot_path=tmp_path / "x.mp4",
+                         peak_offset_s=45.0, tier=1, moment_ts=ts, **kw)
+
+    async def go():
+        run = lambda *a, **k: pm.process_moment(job(*a, **k), sup.cfg, sup.db)
+        fail.append(RuntimeError("ffmpeg died"))
+        with pytest.raises(RuntimeError):
+            await run(1000.0)
+        both = await asyncio.gather(run(1000.0), run(1007.0))       # two workers, the same footage
+        assert sum(c is not None for c in both) == 1 and len(rendered) == 1
+        n = len(judged)
+        assert await run(1001.0) is None and len(judged) == n       # inside a clip: no AI call
+        assert await run(1001.0, force=True) and await run(1001.0, handle="other") and await run(1100.0)
+        # Replay stamps its clips seconds apart; what counts is where they are in the recording.
+        a, b, c = job(5000.0, run="x"), job(5001.0, run="x"), job(5002.0, run="y")
+        a.footage_ts, b.footage_ts, c.footage_ts = 100.0, 300.0, 100.0
+        for j in (a, b, c):
+            assert await pm.process_moment(j, sup.cfg, sup.db)
+    asyncio.run(go())

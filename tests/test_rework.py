@@ -190,6 +190,7 @@ def test_same_moment_is_not_clipped_twice(sup):
     async def go():
         s = make_session(sup)
         s.cfg.settings.signals.evidence_wait_s = 0
+        s.cfg.settings.detection.min_gap_seconds = 60
         s.engine.z_scores = lambda sec: (0.0, 4.0, 6.0)
         handled = []
 
