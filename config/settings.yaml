@@ -66,12 +66,18 @@ transcribe:
 rank:
   provider: deepseek
   model: deepseek-flash          # checked against GET /models at startup
-  temperature: 0.7
+  temperature: 0                 # the same moment gets the same verdict
   max_tokens: 1400
-  min_score_to_render: 72        # the AI editor's score needed to make a clip (raise to be pickier)
+  triage_max_tokens: 350         # the first, short call that drops most moments
+  contact_sheet: true            # one 3x3 picture instead of separate frames: same quality, about 25% fewer tokens
+  min_score_to_render: 50        # computed from the ratings: 45% payoff, 30% hook, 25% standalone (raise to be pickier)
+  min_payoff: 5                  # each rating (0 to 10) also has its own minimum,
+  min_hook: 4                    # so a strong hook cannot rescue a weak payoff
+  min_standalone: 4
+  min_stands_alone: 7            # funny and drama clips: five checks of 0 to 2 points each
   timeout_s: 20
   daily_cost_cap_usd: 3.00
-  send_frames: true              # the editor sees 8 stills, not just the transcript
+  send_frames: true              # the editor sees 8 stills (the judge 9, around the payoff), not just the transcript
 
 render:
   width: 1080

@@ -86,9 +86,15 @@ class TranscribeCfg(BaseModel):
 class RankCfg(BaseModel):
     provider: str = "deepseek"
     model: str = "deepseek-flash"
-    temperature: float = 0.7
+    temperature: float = 0.0           # the same moment gets the same verdict
     max_tokens: int = 1400
-    min_score_to_render: int = 72
+    triage_max_tokens: int = 350
+    min_score_to_render: float = 60    # computed from the ratings: 45% payoff, 30% hook, 25% standalone
+    contact_sheet: bool = False        # one 3x3 picture instead of separate frames
+    min_payoff: float = 5              # each rating (0 to 10) has its own minimum
+    min_hook: float = 4
+    min_standalone: float = 4
+    min_stands_alone: float = 7        # funny and drama: five checks of 0 to 2 points
     timeout_s: float = 20
     daily_cost_cap_usd: float = 3.0
     send_frames: bool = True           # show the editor 8 stills from the moment

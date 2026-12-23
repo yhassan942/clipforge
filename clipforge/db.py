@@ -68,6 +68,8 @@ class Database:
                             ("framing", "TEXT")):
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE clips ADD COLUMN {column} {ddl}")
+        if "what_happens" not in {r[1] for r in self.conn.execute("PRAGMA table_info(test_moments)")}:
+            self.conn.execute("ALTER TABLE test_moments ADD COLUMN what_happens TEXT")
         self.lock = threading.Lock()
 
     def insert(self, table: str, **fields) -> int:

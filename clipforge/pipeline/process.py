@@ -23,9 +23,9 @@ from ..render.render import choose_layout, render_clip
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from .quality import FLAG_PENALTY, check_quality
-from .rank import NotJudged, RankContext, RankResult, rank
+from .rank import Example, NotJudged, RankContext, RankResult, example_lines, rank
 from .transcribe import Transcript, Word, transcribe
-from .window import refine_window
+from .window import full_thought, refine_window
 
 log = get_logger("pipeline")
 
@@ -90,19 +90,27 @@ def snap_to_words(start: float | None, end: float | None, words: list[Word], sna
     return round(start, 2), round(end, 2)
 
 
-def taste_examples(db: Database, each: int = 6) -> list[str]:
-    """The owner's latest approvals and rejections, as lines for the prompt.
-    This is how the editor learns the house taste: every Approve and Reject
-    tap becomes an example for the next decisions."""
-    lines: list[str] = []
-    approved = db.query("SELECT what_happens FROM clips WHERE approval_status = 'approved' AND kind = 'short' "
-                        "AND what_happens != '' ORDER BY approved_at DESC LIMIT ?", (each,))
-    rejected = db.query("SELECT what_happens, reject_reason FROM clips WHERE approval_status = 'rejected' "
-                        "AND kind = 'short' AND what_happens != '' ORDER BY id DESC LIMIT ?", (each,))
-    lines += [f"APPROVED: {r['what_happens']}" for r in approved if r["what_happens"]]
-    lines += [f"REJECTED ({r['reject_reason'] or 'not good enough'}): {r['what_happens']}"
-              for r in rejected if r["what_happens"]]
-    return lines
+def owner_examples(db: Database) -> list[Example]:
+    """Every clip the owner approved or rejected, newest first. This is how the
+    editor learns the house taste: each tap becomes an example."""
+    rows = db.query("SELECT approval_status, what_happens, reject_reason, clip_type FROM clips WHERE kind = 'short' "
+                    "AND approval_status IN ('approved', 'rejected') AND what_happens != '' "
+                    "ORDER BY COALESCE(approved_at, 0) DESC, id DESC")
+    return [Example(r["approval_status"] == "approved", r["clip_type"] or "other", r["what_happens"],
+                    "" if r["approval_status"] == "approved" else r["reject_reason"] or "not good enough") for r in rows]
+
+
+def labeled_examples(db: Database, skip_channel: str = "") -> list[Example]:
+    """The owner's good and bad labels on the tuning channels. `eval` leaves out
+    the channel it is scoring; held-back labels are never used at all."""
+    rows = db.query("SELECT * FROM test_moments WHERE split = 'tune' AND label IN ('good', 'bad') "
+                    "AND COALESCE(what_happens, '') != '' AND channel != ? ORDER BY show_order, id", (skip_channel,))
+    return [Example(r["label"] == "good", r["kind"] or "other", r["what_happens"], r["reason"] or "") for r in rows]
+
+
+def taste_examples(db: Database, each: int = 6, kind: str = "") -> list[str]:
+    """Those choices as prompt lines, the same kind of moment first."""
+    return example_lines(owner_examples(db), kind, each)
 
 
 def _slug(text: str) -> str:
@@ -118,6 +126,12 @@ def frame_times(duration: float, peak: float) -> list[float]:
         if all(abs(t - o) >= 1.0 for o in out):
             out.append(round(t, 1))
     return out
+
+
+def payoff_times(duration: float, payoff: float) -> list[float]:
+    """Nine frames for the judge: three for the setup and the end, six around the payoff."""
+    wanted = [payoff - 12, payoff - 7, payoff - 3, payoff - 1.5, payoff - 0.5, payoff + 0.5, payoff + 1.5, payoff + 3, payoff + 6]
+    return sorted({round(min(max(0.2, t), max(0.2, duration - 0.3)), 1) for t in wanted})
 
 
 async def build_edit(snapshot: Path, start: float, end: float, words: list[Word], payoff: float | None,
@@ -187,11 +201,13 @@ def _record_judgment(db: Database, job: MomentJob, usage: dict, j: Judgment | No
         fields.update(verdict=r.verdict, score=j.score, reason=r.reason, step="editor" if j.rejected else "judged",
                       ratings_json={"hook": r.hook, "payoff": r.payoff, "standalone": r.standalone,
                                     "raw_score": r.score, "category": r.category, "flags": j.flags,
-                                    "what_happens": r.what_happens, "source": r.source})
+                                    "what_happens": r.what_happens, "source": r.source, "quote": r.quote,
+                                    "quote_s": r.quote_s, "frame_s": r.frame_s, "frame_shows": r.frame_shows,
+                                    "test": r.test_note, "checks": r.checks})
     db.update("candidates", job.candidate_id, **fields)
 
 
-async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list[str] | None = None,
+async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list[Example] | None = None,
                        cache_dir: Path | None = None) -> Judgment:
     """Transcribe, grab frames and ask the AI editor. Renders nothing.
     `eval` calls this directly, so it measures the same judgment live uses."""
@@ -227,9 +243,10 @@ async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list
         stream_title=job.stream_title, peak_offset_s=job.peak_offset_s, hype_peak=job.hype_peak,
         chat_z=job.chat_z, audio_z=job.audio_z, motion_z=job.motion_z, start_s=start, end_s=end,
         quality_flags=flags, words=transcript.words, chat_sample=job.chat_sample,
-        snapshot_dur=snapshot_dur, taste=taste_examples(db) if taste is None else taste, frames=stills,
+        snapshot_dur=snapshot_dur, taste=owner_examples(db) + labeled_examples(db) if taste is None else taste, frames=stills,
         context_lines=job.context_lines, viewer_titles=job.viewer_titles, signals=job.signals,
-        strong=job.strong, cache_dir=cache_dir)
+        strong=job.strong, cache_dir=cache_dir, sound=job.sound, force=job.force,
+        more_frames=lambda t: ff.grab_frames(job.snapshot_path, payoff_times(snapshot_dur, t), stills_dir / "payoff"))
     try:
         result = await rank(ctx, cfg, db)
     except NotJudged:
@@ -239,8 +256,22 @@ async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list
         shutil.rmtree(stills_dir, ignore_errors=True)
     timings["rank"] = round(time.time() - t, 2)
 
+    if result.verdict.lower() != "skip" or job.force:
+        # The editor's cut when it is sane, then moved to where nobody is mid-sentence.
+        edited = snap_to_words(result.start_s, result.end_s, transcript.words, snapshot_dur,
+                               s.clip.min_len_s, s.clip.max_len_s)
+        if edited:
+            (start, end), window_reason = edited, "editor's cut"
+        clean = full_thought(start, end, transcript.words, snapshot_dur, payoff=result.payoff_s,
+                             min_len=s.clip.min_len_s, max_len=s.clip.max_len_s)
+        if clean:
+            start, end = clean
+        elif not job.force:
+            result.verdict, result.reason = "skip", f"no clean cut: it starts or ends mid-sentence. {result.reason}"
     score = max(0.0, result.score - FLAG_PENALTY * len(flags))
     rejected = result.verdict.lower() == "skip" or score < s.rank.min_score_to_render
+    if rejected and result.verdict.lower() != "skip":
+        result.reason = f"score {score:.0f}, needs {s.rank.min_score_to_render:.0f}. {result.reason}"
     judgment = Judgment(result, score, rejected, start, end, window_reason, flags, transcript, info, timings,
                         ctx.usage)
     _record_judgment(db, job, ctx.usage, judgment)
@@ -279,7 +310,6 @@ async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | No
         return None
     j = await judge_moment(job, cfg, db)
     result, score, start, end, window_reason = j.result, j.score, j.start, j.end, j.window_reason
-    transcript, snapshot_dur = j.transcript, j.info["duration"]
     if j.rejected and not job.force:
         log.info("SKIP %s: score %.0f (%s) | %s | %s", job.streamer, score, result.verdict,
                  result.what_happens or "-", result.reason)
@@ -289,12 +319,6 @@ async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | No
     if not result.title:
         result.title = f"{job.streamer} clip"
 
-    # Use the editor's cut when it is sane, snapped to whole words.
-    edited = snap_to_words(result.start_s, result.end_s, transcript.words, snapshot_dur,
-                           s.clip.min_len_s, s.clip.max_len_s)
-    if edited:
-        start, end = edited
-        window_reason = "editor's cut"
     payoff = pick_payoff(result.payoff_s, job.peak_offset_s, start, end)
 
     # Candidates can be seconds apart, so the editor may pick the same footage twice.

@@ -265,12 +265,14 @@ def test_map_words_follows_the_edit():
 # ---- the editor -----------------------------------------------------------------
 
 def make_ctx(tmp_path, frames=True):
+    from PIL import Image
+
     from clipforge.pipeline.rank import RankContext
     stills = []
     if frames:
         for i in range(2):
             path = tmp_path / f"f{i}.jpg"
-            path.write_bytes(b"\xff\xd8\xff fake jpeg")
+            Image.new("RGB", (32, 18), (90 * i, 60, 60)).save(path)
             stills.append((i * 10.0, path))
     return RankContext(streamer="Lacy", platform="twitch", tier=1, category="Just Chatting", stream_title="t",
                        peak_offset_s=40, hype_peak=5, chat_z=3, audio_z=2, motion_z=0, start_s=20, end_s=50,

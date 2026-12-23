@@ -59,7 +59,7 @@ def ask(ctx, sup, db=None):
 def test_one_image_error_is_retried_with_frames(sup, api, tmp_path):
     api.replies = [ImageError("bad image"), GOOD]
     assert ask(make_ctx(tmp_path), sup).source == "llm+frames"
-    assert api.calls == ["list", "list"]
+    assert api.calls == ["list"] * 3            # the failed call, then triage and judge again
 
 
 def test_image_errors_never_blind_later_calls(sup, api, tmp_path):

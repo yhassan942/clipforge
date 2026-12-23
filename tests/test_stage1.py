@@ -155,7 +155,7 @@ def test_gate_drops_are_recorded_with_their_evidence(sup):
 
 @needs_ffmpeg
 def test_editor_rejection_stores_ratings_reason_and_cost(sup, api, tmp_path, monkeypatch):
-    api.replies = ['{"score": 30, "verdict": "skip", "hook": 2, "payoff": 3, "standalone": 4, "reason": "small talk"}']
+    api.replies = ['{"score": 30, "verdict": "skip", "hook": 2, "payoff": 3, "standalone": 4, "keep": false, "reason": "small talk"}']
     monkeypatch.setattr(process_mod, "transcribe", lambda p: Transcript())
     cid = sup.db.insert("candidates", source="live", step="queued")
     job = MomentJob("Lacy", "twitch", "lacy", make_source(tmp_path / "x.mp4"), 6, candidate_id=cid)
@@ -193,17 +193,17 @@ def test_cached_reply_is_free_and_any_change_misses(sup, api, tmp_path):
         return result, ctx.usage
     a, first = ask()
     b, second = ask()
-    assert a == b and (first["calls"], second["calls"], second["cached"]) == (1, 0, 1) and len(api.calls) == 1
-    assert ask(streamer="Other")[1]["calls"] == 1
+    assert a == b and (first["calls"], second["calls"], second["cached"]) == (2, 0, 2) and len(api.calls) == 2      # triage and judge
+    assert ask(streamer="Other")[1]["calls"] == 2
     frame = tmp_path / "f0.jpg"
     real = Path.read_bytes
     try:
         Path.read_bytes = lambda self: b"other" if self == frame else real(self)
-        assert ask()[1]["calls"] == 1                      # same prompt, different picture
+        assert ask()[1]["calls"] == 2                      # same prompt, different picture
     finally:
         Path.read_bytes = real
     sup.db.add_llm_usage(1, 1, 99)                          # budget gone: stored replies still work
-    assert ask()[1]["cached"] == 1
+    assert ask()[1]["cached"] == 2
     with pytest.raises(rank_mod.NotJudged):
         ask(streamer="New")
 
@@ -295,12 +295,12 @@ def labeled(sup, api, tmp_path, monkeypatch):
 
 @needs_ffmpeg
 def test_eval_counts_and_second_run_is_identical_and_free(sup, api, labeled):
-    api.replies = ['{"score": 90, "verdict": "post", "title": "t"}']
+    api.replies = ['{"verdict": "post", "title": "t", "hook": 8, "payoff": 9, "standalone": 8, "quote": "hi", "quote_s": 1}']
     first = asyncio.run(evaluate.run_eval(sup.cfg, sup.db))
     saved = (testset.home(sup.cfg) / "eval_tune.json").read_bytes()
     assert (first["good"], first["bad"], first["kept_good"], first["kept_bad"]) == (3, 1, 1, 1)
     assert first["good_lost_at"] == {"detector": 1, "no_evidence": 1}
-    assert first["paid_calls"] == 2 and set(labeled) == {"r"}          # held-back data never loaded
+    assert first["paid_calls"] == 4 and set(labeled) == {"r"}          # held-back data never loaded
     text = evaluate.report(first)
     assert "Precision  1/2 (50%)" in text and "Recall     1/3 (33%)" in text
 

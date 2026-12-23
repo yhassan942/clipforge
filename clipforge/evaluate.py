@@ -23,7 +23,7 @@ from .util.log import get_logger
 
 log = get_logger("eval")
 MATCH_S = 20                  # a decision this close to a labeled moment is about that moment
-EST_COST_PER_CALL = 0.0025
+EST_COST_PER_CALL = 0.004            # triage plus judge
 PARALLEL = 3
 
 
@@ -53,9 +53,11 @@ async def judge(rec: Recording, d: Decision, cfg: Config, db: Database) -> tuple
             heard.parent.mkdir(parents=True, exist_ok=True)
             heard.write_text(json.dumps([[w.w, w.start, w.end, w.prob] for w in job.transcript.words]),
                              encoding="utf-8")
-        # No taste examples: they grow with every approval, and past clips in
-        # the test set would hand the editor its own answers.
-        j = await process.judge_moment(job, cfg, db, taste=[], cache_dir=cache / "llm")
+        # Examples come from other tuning channels only, so the editor never
+        # sees an answer about the channel it is judging. Approvals are left
+        # out: they grow over time, which would make runs differ.
+        taste = process.labeled_examples(db, rec.status.handle.lower())
+        j = await process.judge_moment(job, cfg, db, taste=taste, cache_dir=cache / "llm")
     except NotJudged as exc:
         return "unjudged", {"reason": str(exc)}
     finally:
@@ -63,7 +65,7 @@ async def judge(rec: Recording, d: Decision, cfg: Config, db: Database) -> tuple
     return "editor" if j.rejected else "kept", {
         "score": j.score, "verdict": j.result.verdict, "reason": j.result.reason,
         "what_happens": j.result.what_happens, "hook": j.result.hook, "payoff": j.result.payoff,
-        "standalone": j.result.standalone, "usage": j.usage}
+        "standalone": j.result.standalone, "kind_ai": j.result.category, "by": j.result.source, "usage": j.usage}
 
 
 async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: float = 1.0,

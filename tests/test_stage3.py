@@ -1,5 +1,6 @@
 """Stage 3: the AI's proof, full thoughts, sound in words, two calls, and a
 score computed in code."""
+import asyncio
 import json
 from pathlib import Path
 
@@ -10,9 +11,12 @@ from fastapi.testclient import TestClient
 from clipforge import testset
 from clipforge.detect import MomentTrigger
 from clipforge.pipeline import proof, sound
+from clipforge.pipeline import rank as rank_mod
+from clipforge.pipeline.rank import Example, example_lines, transcript_lines
 from clipforge.pipeline.transcribe import Word
 from clipforge.pipeline.window import full_thought
-from test_rework import make_session, sup  # noqa: F401
+from test_rework import make_ctx, make_session, sup  # noqa: F401
+from test_stage0 import api  # noqa: F401
 from test_stage1 import T0, add_moment, recording, testset_router
 
 testset_router.__test__ = False
@@ -126,3 +130,101 @@ def test_extending_the_set_only_adds_new_channels_to_one_split(sup, tmp_path, mo
     assert {(r["channel"], r["split"], r["label"]) for r in new} == {("newone", "holdout", None)}
     assert {r["origin"] for r in new} == {"viewers", "detector"} and len(new) >= 2
     assert sup.db.get("test_moments", old)["split"] == "tune"
+
+
+# ---- two calls, and a score computed in code ----------------------------------------------------
+
+TRIAGE = {"what_happens": "He throws his food.", "kind": "drama", "hook": 7, "payoff": 7, "standalone": 7, "keep": True,
+          "payoff_s": 10.0, "reason": "r"}
+JUDGE = {"what_happens": "He throws his food.", "kind": "drama", "hook": 7, "payoff": 8, "standalone": 7, "verdict": "post",
+         "quote": "He threw it on the floor", "quote_s": 10, "test_passed": True, "title": "T", "score": 3, "reason": "good",
+         "checks": {"first_line": 2, "one_idea": 2, "clean_end": 1, "no_outside": 1, "length": 1}}
+
+
+def judged(sup, api, tmp_path, triage=(), judge=(), **ctx_fields):
+    api.replies = [json.dumps({**TRIAGE, **dict(triage)}), json.dumps({**JUDGE, **dict(judge)})]
+    api.calls.clear()
+    ctx = make_ctx(tmp_path)
+    ctx.words = WORDS
+    for k, v in ctx_fields.items():
+        setattr(ctx, k, v)
+    return asyncio.run(rank_mod.rank(ctx, sup.cfg)), len(api.calls)
+
+
+def test_a_good_moment_passes_both_calls_and_code_sets_the_score(sup, api, tmp_path):
+    result, calls = judged(sup, api, tmp_path)
+    assert (result.verdict, result.category, calls) == ("post", "drama", 2)
+    assert result.score == 45 * 0.8 + 30 * 0.7 + 25 * 0.7       # not the 3 the model claimed
+
+
+@pytest.mark.parametrize("triage,why", [({"keep": False, "reason": "just talk"}, "just talk"),
+                                        ({"payoff": 2, "hook": 10, "standalone": 10}, "payoff 2 of 10")])
+def test_triage_drops_without_paying_for_the_judge(sup, api, tmp_path, triage, why):
+    result, calls = judged(sup, api, tmp_path, triage)
+    assert result.verdict == "skip" and why in result.reason and calls == 1
+    assert judged(sup, api, tmp_path, triage, force=True)[1] == 2        # a clip the owner asked for goes on
+
+
+@pytest.mark.parametrize("judge,why", [
+    ({"payoff": 3, "hook": 10, "standalone": 10}, "payoff 3 of 10"),
+    ({"quote": "He punched the guard"}, "no proof"),
+    ({"test_passed": False, "test_note": "stakes unclear"}, "fails the drama test: stakes unclear"),
+    ({"checks": {"first_line": 2, "one_idea": 2}}, "stands alone 4 of 10"),
+    ({"verdict": "skip", "reason": "nothing lands"}, "nothing lands")])
+def test_every_rejection_says_why(sup, api, tmp_path, judge, why):
+    result, _ = judged(sup, api, tmp_path, judge=judge)
+    assert result.verdict == "skip" and why in result.reason
+
+
+def test_the_stands_alone_check_is_only_for_funny_and_drama(sup, api, tmp_path):
+    assert judged(sup, api, tmp_path, judge={"kind": "skill", "checks": {}})[0].verdict == "post"
+
+
+def test_the_judge_gets_frames_around_the_payoff(sup, api, tmp_path):
+    asked = []
+
+    def closer(t):
+        asked.append(t)
+        frame = tmp_path / "close.jpg"
+        frame.write_bytes((tmp_path / "f0.jpg").read_bytes())
+        return [(9.5, frame)]
+    frame_proof = {"quote": "", "quote_s": None, "frame_s": 9.5, "frame_shows": "food on the floor"}
+    result, _ = judged(sup, api, tmp_path, judge=frame_proof, more_frames=closer)
+    assert asked == [10.0] and result.verdict == "post"
+
+
+def test_examples_of_the_same_kind_come_first():
+    ex = [Example(True, "skill", "a"), Example(True, "funny", "b", "his face"), Example(False, "funny", "c")]
+    assert example_lines(ex, "funny", 1) == ["APPROVED (his face): b", "REJECTED: c"]
+
+
+def test_the_transcript_has_one_time_per_line():
+    text = transcript_lines(WORDS)
+    assert text.splitlines()[:2] == ["[2.0] So we walked in.", "[10.0] He threw it on the floor!"]
+    assert text.count("[") == 4
+
+
+def test_examples_never_come_from_the_judged_channel_or_the_held_back_set(sup, tmp_path):
+    from clipforge.pipeline.process import labeled_examples
+    for i, (channel, split, label) in enumerate([("lacy", "tune", "good"), ("max", "tune", "bad"), ("ginge", "holdout", "good")]):
+        mid = add_moment(sup, tmp_path, T0 + 300 * i, channel=channel, split=split, label=label)
+        sup.db.update("test_moments", mid, what_happens=f"{channel} thing")
+    assert labeled_examples(sup.db, "lacy") == [Example(False, "other", "max thing")]
+    assert {e.text for e in labeled_examples(sup.db)} == {"lacy thing", "max thing"}
+
+
+def test_a_contact_sheet_replaces_the_separate_frames(tmp_path):
+    from PIL import Image
+    ctx = make_ctx(tmp_path)
+    ctx.frames = []
+    for i in range(4):
+        Image.new("RGB", (512, 288), (60 * i, 0, 0)).save(tmp_path / f"s{i}.jpg")
+        ctx.frames.append((i * 5.0, tmp_path / f"s{i}.jpg"))
+    content = rank_mod.user_content(ctx, {}, with_frames=True, sheet=True)
+    assert [c["type"] for c in content] == ["text", "text", "image_url"]
+    assert "0.0s, 5.0s, 10.0s, 15.0s" in content[1]["text"]
+    (tmp_path / "sheet.jpg").write_bytes(rank_mod.contact_sheet(ctx.frames)[0])
+    with Image.open(tmp_path / "sheet.jpg") as im:
+        assert im.size == (1200, 450)
+    (tmp_path / "s1.jpg").write_bytes(b"broken")
+    assert rank_mod.contact_sheet(ctx.frames)[1] == [0.0, 10.0, 15.0]       # one bad frame does not sink the rest

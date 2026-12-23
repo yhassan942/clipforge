@@ -363,12 +363,13 @@ def test_rank_reply_with_skip_verdict_and_no_packaging_parses():
 
 
 def test_prompt_puts_taste_and_timelines_in_the_user_message():
-    from clipforge.pipeline.rank import system_prompt, user_prompt
+    from clipforge.pipeline.rank import Example, system_prompt, user_prompt
     c = ctx()
     c.snapshot_dur = 57.0
     c.words = [Word("bro", 12.4, 12.6)]
     c.chat_sample = ["[13] LMAO"]
-    c.taste = ["APPROVED: He falls off the roof.", "REJECTED (boring, nothing happens): He reads chat."]
+    c.taste = [Example(True, "fail", "He falls off the roof."),
+               Example(False, "other", "He reads chat.", "boring, nothing happens")]
     text = user_prompt(c, {"default": "funny moments"})
     assert "[12.4] bro" in text and "[13] LMAO" in text and "REJECTED (boring" in text and "57.0s" in text
     system = system_prompt({}, "x")
