@@ -13,7 +13,7 @@ from clipforge.pipeline import proof, sound
 from clipforge.pipeline.transcribe import Word
 from clipforge.pipeline.window import full_thought
 from test_rework import make_session, sup  # noqa: F401
-from test_stage1 import T0, add_moment, testset_router
+from test_stage1 import T0, add_moment, recording, testset_router
 
 testset_router.__test__ = False
 
@@ -106,3 +106,23 @@ def test_the_job_carries_the_sound_description(sup):
     s.engine.audio = {1000 + k: v for k, v in loudness(s350=-12.0, s351=-12.0).items()}
     job = s.make_job(MomentTrigger(1349, 1350, 1352, 4.0), Path("x.mp4"), 1305.0, {})
     assert "18 dB above" in job.sound
+
+
+# ---- new held-back moments ---------------------------------------------------------------------
+
+def test_extending_the_set_only_adds_new_channels_to_one_split(sup, tmp_path, monkeypatch):
+    old = add_moment(sup, tmp_path)
+    info = {"n": {"handle": "NewOne", "streamer": "New One"}, "l": {"handle": "lacy", "streamer": "Lacy"}}
+    rec = recording("n", loud=(200, 420), clips=(300, 302, 304), handle="newone")
+    monkeypatch.setattr(testset, "recording_info", lambda cfg: info)
+    monkeypatch.setattr(testset, "load_recording", lambda n, i, c: rec)
+    monkeypatch.setattr(testset, "make_preview", lambda *a: 45.0)
+    with pytest.raises(ValueError, match="already"):
+        testset.extend(sup.cfg, sup.db, ["l"], 10)
+    with pytest.raises(ValueError, match="recordings.json"):
+        testset.extend(sup.cfg, sup.db, ["zzz"], 10)
+    testset.extend(sup.cfg, sup.db, ["n"], 10)
+    new = sup.db.query("SELECT * FROM test_moments WHERE id <> ?", (old,))
+    assert {(r["channel"], r["split"], r["label"]) for r in new} == {("newone", "holdout", None)}
+    assert {r["origin"] for r in new} == {"viewers", "detector"} and len(new) >= 2
+    assert sup.db.get("test_moments", old)["split"] == "tune"

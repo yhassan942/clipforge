@@ -16,7 +16,7 @@ from pathlib import Path
 from .config import Config
 from .db import Database
 from .gate import VIEWER_CLUSTER_S, parse_time
-from .replay import Recording, SegmentSignals, load_folder, segment_times
+from .replay import Recording, SegmentSignals, load_folder, segment_times, simulate
 from .util import ffmpeg as ff
 from .util.log import get_logger
 from .watch import LiveStatus
@@ -135,13 +135,52 @@ def build(cfg: Config, db: Database, total: int, past: dict[str, dict[str, list[
         raise ValueError("the test set already exists")
     info = recording_info(cfg)
     recs = {name: load_footage(name, item, cfg) for name, item in sorted(info.items())}
-    channel_of = {name: item["handle"].lower() for name, item in info.items()}
+    channel_of = _channels(info)
     found = {name: find_candidates(rec, cfg, past.get(name, {})) for name, rec in recs.items()}
     chosen = choose(found, channel_of, total)
     counts: dict[str, int] = defaultdict(int)
     for m in chosen:
         counts[channel_of[m["recording"]]] += 1
-    split = split_channels(counts)
+    _store(cfg, db, chosen, recs, info, split_channels(counts))
+    return chosen
+
+
+def extend(cfg: Config, db: Database, names: list[str], total: int, split: str = "holdout") -> list[dict]:
+    """Add moments from new recordings of channels the set does not have yet,
+    all to one split. Half come from viewer clips and half from the detector,
+    whatever the gate decided, in an order that says nothing about their strength."""
+    info = {n: item for n, item in recording_info(cfg).items() if n in names}
+    channel_of = _channels(info)
+    known = {r["channel"] for r in db.query("SELECT DISTINCT channel FROM test_moments")}
+    if missing := set(names) - set(info):
+        raise ValueError(f"not in recordings.json: {sorted(missing)}")
+    if both := known & set(channel_of.values()):
+        raise ValueError(f"already in the test set: {sorted(both)}")
+    recs = {name: load_recording(name, item, cfg) for name, item in sorted(info.items())}
+    found = {}
+    for name, rec in recs.items():
+        peaks = sorted((float(d.trigger.peak_ts) for d in simulate(rec, cfg)[1]), key=lambda p: _shuffled(name, p))
+        found[name] = find_candidates(rec, cfg, {"detector": peaks})
+        for m in found[name]:
+            if m["origin"] == "detector":
+                m["rank"] = -_shuffled(name, m["peak"])
+    chosen = choose(found, channel_of, total)
+    _store(cfg, db, chosen, recs, info, dict.fromkeys(channel_of.values(), split))
+    return chosen
+
+
+def _channels(info: dict[str, dict]) -> dict[str, str]:
+    return {name: item["handle"].lower() for name, item in info.items()}
+
+
+def _shuffled(name: str, peak: float) -> float:
+    """A repeatable random number for one moment."""
+    return int(hashlib.sha256(f"{name}|{peak}".encode()).hexdigest()[:8], 16) / 2**32
+
+
+def _store(cfg: Config, db: Database, chosen: list[dict], recs: dict[str, Recording], info: dict[str, dict],
+           split: dict[str, str]) -> None:
+    """Make the previews, then add the moments to the database."""
     folder = home(cfg) / "previews"
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -154,11 +193,10 @@ def build(cfg: Config, db: Database, total: int, past: dict[str, dict[str, list[
     with ThreadPoolExecutor(2) as pool:
         previews = list(pool.map(preview, chosen))
     for m, (path, peak_s) in zip(chosen, previews):
-        channel = channel_of[m["recording"]]
+        channel = info[m["recording"]]["handle"].lower()
         db.insert("test_moments", recording=m["recording"], channel=channel, streamer=info[m["recording"]]["streamer"],
                   peak_ts=m["peak"], origin=m["origin"], views=m["views"], split=split[channel],
                   preview_path=str(path), preview_peak_s=peak_s, show_order=int(path.stem[:8], 16) / 2**32)
-    return chosen
 
 
 def make_preview(rec: Recording, peak: float, out: Path, cfg: Config) -> float:
