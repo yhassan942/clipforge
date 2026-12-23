@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from .config import Config
 from .db import Database
-from .testset import KINDS, LABELS, save_label
+from .testset import KINDS, LABELS, home, save_label
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ClipForge labels</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><style>
@@ -67,6 +67,52 @@ next().catch(e=>$('err').textContent='Could not load: '+e.message);
 </script></body></html>"""
 
 
+WHY_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Why is it good?</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><style>
+body{font-family:Segoe UI,system-ui,sans-serif;background:#14161a;color:#e6e6e6;margin:0 auto;padding:16px;max-width:900px}
+video{width:100%;max-height:58vh;background:#000;border-radius:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center} .muted{color:#9aa4b2;font-size:14px}
+button{background:#2b3038;color:#e6e6e6;border:2px solid transparent;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer}
+button.go{background:#238636} button[aria-pressed=true]{border-color:#f0b429}
+button:focus-visible,textarea:focus-visible{outline:2px solid #58a6ff}
+textarea{width:100%;box-sizing:border-box;min-height:70px;background:#1c1f25;color:#e6e6e6;border:1px solid #3a404a;border-radius:8px;padding:10px;font:inherit}
+#err{color:#ff7b72}</style></head><body>
+<div class="row"><b id="who"></b><span class="muted" id="count"></span><span id="err" role="alert"></span></div>
+<video id="v" controls autoplay></video>
+<div class="row" id="kinds"></div>
+<label for="why">You marked this one good. What makes it worth posting?</label>
+<textarea id="why" maxlength="500" placeholder="A few words is enough: what happens, and why you would post it"></textarea>
+<div class="row"><button id="back">Back</button><button class="go" id="save">Save and next (Ctrl+Enter)</button><button id="skip">Skip</button></div>
+<p class="muted">This cannot change your labels. The type is optional. Playback starts 20s before the moment.</p>
+<script>
+const $=id=>document.getElementById(id), KINDS=__KINDS__; let all=[], i=0, kind='';
+KINDS.forEach(k=>{const b=document.createElement('button');b.textContent=k;b.dataset.k=k;b.onclick=()=>pick(kind===k?'':k);$('kinds').append(b)});
+function pick(k){kind=k;document.querySelectorAll('[data-k]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===k))}
+function show(){
+  $('err').textContent='';const m=all[i], n=all.filter(x=>x.reason).length;$('count').textContent=`${Math.min(i+1,all.length)} of ${all.length} · ${n} answered`;
+  if(!m){$('who').textContent=n===all.length?'All done, thank you.':'That was the last one. Use Back for any you skipped.';$('v').removeAttribute('src');$('v').load();$('why').value='';return}
+  $('who').textContent=m.streamer;$('why').value=m.reason;pick(m.kind);$('v').src='/label/video/'+m.id;
+  $('v').onloadedmetadata=()=>{$('v').currentTime=Math.max(0,m.peak-20);$('v').play().catch(()=>{})};
+}
+async function save(){
+  const m=all[i], reason=$('why').value.trim();if(!m)return;
+  if(!reason){$('err').textContent='Write a few words, or press Skip.';return}
+  try{const r=await fetch('/api/why/'+m.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,reason})});
+    if(!r.ok)throw new Error(r.status);m.reason=reason;m.kind=kind;i++;show()}
+  catch(e){$('err').textContent='Not saved ('+e.message+'). Try again.'}
+}
+$('save').onclick=save;$('skip').onclick=()=>{if(i<all.length){i++;show()}};$('back').onclick=()=>{if(i>0){i--;show()}};
+document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();save()}});
+fetch('/api/why').then(r=>r.json()).then(d=>{all=d;i=Math.max(0,all.findIndex(m=>!m.reason));if(all.every(m=>m.reason))i=all.length;show()})
+  .catch(e=>$('err').textContent='Could not load: '+e.message);
+</script></body></html>"""
+
+
+class WhyIn(BaseModel):
+    kind: str = ""
+    reason: str
+
+
 class LabelIn(BaseModel):
     label: str | None = None
     kind: str = ""
@@ -88,6 +134,31 @@ def label_router(db: Database, cfg: Config) -> APIRouter:
         labels = [r["label"] for r in rows if r["label"]]
         return {"moment": moment, "total": len(rows), "done": len(labels),
                 "good": labels.count("good"), "bad": labels.count("bad")}
+
+    def missed_good() -> list[dict]:
+        """Good tuning moments the AI turned down when Stage 3 began."""
+        path = home(cfg) / "why.json"
+        ids = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        rows = [db.get("test_moments", i) for i in ids]
+        return [r for r in rows if r and r["label"] == "good" and r["split"] == "tune"]
+
+    @router.get("/why", response_class=HTMLResponse)
+    def why_page() -> str:
+        return WHY_PAGE.replace("__KINDS__", json.dumps(KINDS))
+
+    @router.get("/api/why")
+    def why_list() -> list[dict]:
+        return [{"id": r["id"], "streamer": r["streamer"], "peak": r["preview_peak_s"], "kind": r["kind"] or "",
+                 "reason": r["reason"] or ""} for r in missed_good()]
+
+    @router.post("/api/why/{moment_id}")
+    def save_why(moment_id: int, body: WhyIn) -> dict:
+        if body.kind and body.kind not in KINDS:
+            raise HTTPException(422, "unknown type")
+        if moment_id not in [r["id"] for r in missed_good()]:
+            raise HTTPException(404)
+        save_label(db, cfg, moment_id, "good", body.kind, body.reason)
+        return {"ok": True}
 
     @router.get("/label/video/{moment_id}")
     def video(moment_id: int) -> FileResponse:

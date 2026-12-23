@@ -19,6 +19,7 @@ from .config import Config
 from .detect import MomentDetector, MomentTrigger, calibrate_threshold
 from .live_transcript import RollingTranscript
 from .pipeline.process import MomentJob
+from .pipeline.sound import describe
 from .signals import SignalEngine
 from .util.log import get_logger
 from .watch import LiveStatus
@@ -274,5 +275,6 @@ class MomentGate:
             moment_ts=float(trigger.peak_ts), reason=trigger.reason,
             signals=ev.get("lines", []), signal_kinds=ev.get("kinds", []), strong=ev.get("strong", False),
             viewer_titles=ev.get("viewer_titles", []),
+            sound=describe(self.engine.audio, trigger.peak_ts, self.transcript.words),
             context_lines=self.transcript.lines(wall_start - CONTEXT_S, wall_start, wall_start))
         return MomentJob(**{**fields, **extra})

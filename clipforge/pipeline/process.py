@@ -56,6 +56,7 @@ class MomentJob:
     strong: bool = False                                    # viewer consensus or "clip that"
     viewer_titles: list[str] = field(default_factory=list)
     context_lines: list[str] = field(default_factory=list)  # speech in the 2 minutes before the footage
+    sound: str = ""                                         # the loudness around the peak, in words
     transcript: Transcript | None = None                    # kept while held, so a retry skips Whisper
     candidate_id: int | None = None                         # row in the candidates table
 

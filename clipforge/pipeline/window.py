@@ -71,3 +71,41 @@ def refine_window(peak_s: float, snapshot_dur: float, words: list[Word], *,
     if end - start > max_len:
         start = end - max_len
     return round(start, 2), round(end, 2), ", ".join(reason)
+
+
+def full_thought(start: float, end: float, words: list[Word], duration: float, *, payoff: float | None = None,
+                 min_len: float = 8, max_len: float = 55, reach_s: float = 5.0) -> tuple[float, float] | None:
+    """Move a cut to the nearest place where nobody is mid-sentence. None when
+    there is no such place within `reach_s`.
+
+    Only words count: a cut in silence is always clean, so a clip may end on
+    the reaction or the play itself.
+    """
+    if not words:
+        return (round(start, 2), round(end, 2)) if end - start >= min_len else None
+    begins, ends = sentence_starts(words), []
+    for i, w in enumerate(words):
+        if i + 1 == len(words) or words[i + 1].start in begins:
+            ends.append(w.end)
+    # One sentence spans begins[k]..ends[k]; a point outside all of them is silence.
+    sentences = list(zip(begins, ends))
+
+    def silent(t: float) -> bool:
+        return not any(a - 0.05 < t < b + 0.05 for a, b in sentences)
+
+    lead = [start] if silent(start) else []
+    lead += [max(0.0, a - 0.12) for a in begins if abs(a - start) <= reach_s]
+    tail = [end] if silent(end) or end >= duration and words[-1].end <= duration - 0.05 else []
+    for k, b in enumerate(ends):
+        if abs(b - end) <= reach_s:
+            following = begins[k + 1] if k + 1 < len(begins) else duration
+            tail.append(min(b + 0.35, max(b, following - 0.02), duration))
+    best = None
+    for a in lead:
+        for b in tail:
+            inside = payoff is None or a <= payoff <= b
+            if inside and min_len <= b - a <= max_len:
+                cost = abs(a - start) + abs(b - end)
+                if best is None or cost < best[0]:
+                    best = (cost, a, b)
+    return (round(best[1], 2), round(best[2], 2)) if best else None
