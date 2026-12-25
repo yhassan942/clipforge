@@ -19,6 +19,7 @@ from .db import Database
 from .longcut import build_longcut
 from .pipeline.process import MomentJob, process_moment
 from .pipeline.rank import NotJudged
+from .pipeline.taste import learn
 from .publish import make_bundle
 from .session import ChannelSession
 from .util.log import get_logger
@@ -67,6 +68,7 @@ class Supervisor:
         self.db.update("clips", clip_id, approval_status="approved", approved_by=by, approved_at=time.time())
         await self.bot.mark(clip_id, "Approved")
         self.spawn(self._deliver(clip_id))
+        self.spawn(learn(self.cfg, self.db))
         return True
 
     async def reject_clip(self, clip_id: int, reason: str = "") -> bool:
@@ -75,6 +77,7 @@ class Supervisor:
             return False
         self.db.update("clips", clip_id, approval_status="rejected", reject_reason=reason)
         await self.bot.mark(clip_id, f"Rejected: {reason}" if reason else "Rejected")
+        self.spawn(learn(self.cfg, self.db))
         return True
 
     async def _deliver(self, clip_id: int) -> None:
@@ -322,6 +325,7 @@ class Supervisor:
                  asyncio.create_task(self._guard("discord", lambda: run_bot(self.bot))),
                  asyncio.create_task(self._guard("dashboard", self._dashboard))]
         tasks += [asyncio.create_task(self._guard(f"worker{i}", self._worker)) for i in range(workers)]
+        self.spawn(learn(self.cfg, self.db))        # catch up on choices made while it was off
         log.info("ClipForge running (profile %s, up to %d channels)",
                  self.cfg.settings.hardware_profile, self.cfg.settings.workers.max_concurrent_channels)
         try:

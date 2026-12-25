@@ -145,6 +145,7 @@ class RankContext:
     chat_sample: list[str]
     snapshot_dur: float = 0.0
     taste: list["Example"] = field(default_factory=list)              # the owner's own choices
+    notes: list[str] = field(default_factory=list)                   # rules learned from those choices
     sound: str = ""                                                  # the loudness near the peak, in words
     more_frames: Callable[[float], list[tuple[float, Path]]] | None = None   # frames around a second, for the judge
     force: bool = False                                              # the owner asked for this clip: never dropped early
@@ -185,6 +186,10 @@ def user_prompt(ctx: RankContext, category_hints: dict[str, str], *, triage: Tri
     taste = example_lines(ctx.taste, triage.kind if triage else "")
     if taste:
         parts.append("The owner's own choices:\n" + "\n".join(taste))
+    if ctx.notes:
+        parts.append("What the owner's choices have in common, learned from clips they watched:\n" + "\n".join(ctx.notes)
+                     + "\nCompare this moment with the approved choice most like it: what does it share, what is missing? "
+                       "If an AVOIDS line describes what carries this moment and no WANTS line fits, turn it down and say which.")
     parts.append(f"Streamer: {ctx.streamer} ({ctx.platform})\nCategory: {ctx.category or 'unknown'}\n"
                  f"Stream title: {ctx.stream_title}\nMoment types that do well in this category: {hint}\n"
                  f"The footage runs from 0.0s to {ctx.snapshot_dur:.1f}s. The detector's peak is at {ctx.peak_offset_s:.1f}s.")

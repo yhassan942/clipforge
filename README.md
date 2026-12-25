@@ -33,7 +33,7 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Requires evidence before clipping.** A spike is only a candidate. A clip goes ahead only when independent signals agree: viewers clipping it themselves, the streamer saying "clip that" or reacting out loud, chat actually laughing, a voice spike, a sharp change on screen.
 - **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
 - **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
-- **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants.
+- **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
 - **Publishes.** Approved clips come back as a ready-to-post bundle (file and caption), and can upload to YouTube automatically.
 
 ## How it works

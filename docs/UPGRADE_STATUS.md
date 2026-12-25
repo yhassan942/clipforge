@@ -11,7 +11,9 @@
 - Tuning: about 20,000 tokens per passed clip (Stage 1: 34,000). Every rejection has a stored reason.
 - One transcription failed during the held-back run (a Whisper library crash); fixed since, not re-scored.
 - `rank.judge_thinks` is off (owner's choice): fewer bad picks in one trial, about 4x the cost.
-- 64 moments from 8 new channels stay unlabeled. Later: measure the owner's approvals and rejections instead.
+- **Learning from taps** (`pipeline/taste.py`): owner approved 4 of the first 10 clips watched. Hiding one clip at a
+  time it keeps 3 of 4 approved, 0 of 6 rejected (built on those same 10, so optimistic). 1 in 8 moments ignores taste.
+- 64 moments from 8 new channels stay unlabeled.
 
 ## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0). Target: keep 17 of 18, drop 15 of 30
 | | Keeps good | Drops bad | AI calls per hour |
@@ -19,12 +21,10 @@
 | Before | 3 | 20 | ? |
 | **Generous (in `settings.yaml` now)** | 16 | 14 | 73 |
 
-Full eval after Stage 2: precision 2 of 2, recall 2 of 18.
-
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
 Precision 1 of 2 (50%), recall 1 of 18 (6%), $0.0018 per judged candidate. Good moments lost at: detector
 10, evidence gate 5, AI editor 2. 29 of 48 moments have no chat log. Second run identical, $0.
-Labels: 20 good, 53 bad, 5 skipped. Tests: 205 pass.
+Labels: 20 good, 53 bad, 5 skipped. Tests: 216 pass.
 ## Decisions
 - Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).
 - Moments come from peaks the live run stored and from viewer-clip bursts. Channels are never split.

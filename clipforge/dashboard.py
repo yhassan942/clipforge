@@ -7,6 +7,7 @@ is one HTML file that polls /api/status every 3 seconds; no build step.
 from __future__ import annotations
 
 import shutil
+import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,8 +15,10 @@ from typing import TYPE_CHECKING
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
+from .approve import REJECT_REASONS
 from .config import ROOT
 from .label import label_router
+from .pipeline.taste import progress
 
 if TYPE_CHECKING:
     from .supervisor import Supervisor
@@ -39,10 +42,11 @@ button.ok{background:#238636} button.no{background:#8b2c2c} .flag{color:#f0b429}
 <h1>ClipForge</h1><div class="muted" id="health" style="white-space:pre-line">loading…</div>
 <h2>Live</h2><table><thead><tr><th>Streamer</th><th>Platform</th><th>Viewers</th><th>Hype / threshold</th><th>Chat msgs</th><th>Buffer</th><th></th></tr></thead><tbody id="live"></tbody></table>
 <h2>Waiting for approval</h2><div class="cards" id="pending"></div>
+<h2>What it has learned from you</h2><div id="taste" class="muted"></div>
 <h2>Recent</h2><table><thead><tr><th>Clip</th><th>Streamer</th><th>Score</th><th>Status</th><th>Ready after</th><th>File</th></tr></thead><tbody id="recent"></tbody></table>
 <script>
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let pendingSig='';
+let pendingSig='';const REASONS=__REASONS__;
 async function act(url){await fetch(url,{method:'POST'});tick();}
 async function tick(){
   let d; try{d=await (await fetch('/api/status')).json();}catch(e){document.getElementById('health').textContent='ClipForge is not responding';return;}
@@ -59,7 +63,11 @@ async function tick(){
     document.getElementById('pending').innerHTML=d.pending.map(c=>`<div class="card"><video controls preload="metadata" src="/preview/${c.id}?v=${c.start_s}-${c.end_s}-${c.layout}"></video>
     <p><b>${esc(c.title)}</b></p><p class="muted">${esc(c.streamer)} · score ${Math.round(c.score)} · ${Math.round(c.end_s-c.start_s)}s · ${esc(c.layout)}</p>
     ${c.flags.length?`<p class="flag">${esc(c.flags.join(', '))}</p>`:''}
-    <button class="ok" onclick="act('/api/clips/${c.id}/approve')">Approve</button><button class="no" onclick="act('/api/clips/${c.id}/reject')">Reject</button></div>`).join('')||'<span class="muted">Nothing waiting.</span>';}
+    <button class="ok" onclick="act('/api/clips/${c.id}/approve')">Approve</button><button class="no" onclick="this.nextElementSibling.hidden=false;this.hidden=true">Reject</button><div hidden><p class="muted">Why? It learns from this.</p>
+    ${REASONS.map(r=>`<button class="no" style="margin-top:4px" onclick="act('/api/clips/${c.id}/reject?reason=${encodeURIComponent(r)}')">${esc(r)}</button>`).join('')}<button style="margin-top:4px" onclick="act('/api/clips/${c.id}/reject')">no reason</button></div></div>`).join('')||'<span class="muted">Nothing waiting.</span>';}
+  const L=d.learning, rules=(k,w)=>(L.rules[k]||[]).map(r=>`<p><b>${w}</b> ${esc(r.rule)} <span class="muted">(${r.support} clips for, ${r.against} against)</span></p>`).join('');
+  document.getElementById('taste').innerHTML=`<p>You approved ${L.recent.approved} of the last ${L.recent.of} clips${L.before.of?`, and ${L.before.approved} of the ${L.before.of} before that`:''}.</p>`
+    +(rules('wants','You like:')+rules('avoids','You reject:')||'<p>It needs at least 2 approved and 2 rejected clips to start.</p>');
   document.getElementById('recent').innerHTML=d.recent.map(c=>`<tr><td>${esc(c.title)}</td><td>${esc(c.streamer)}</td><td>${Math.round(c.score)}</td><td>${esc(c.status)}</td><td>${c.ready_s??'-'}s</td><td class="muted">${esc(c.file)}</td></tr>`).join('');
 }
 tick();setInterval(tick,3000);
@@ -72,7 +80,7 @@ def create_app(sup: "Supervisor") -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
-        return PAGE
+        return PAGE.replace("__REASONS__", json.dumps(REJECT_REASONS))
 
     @app.get("/api/status")
     def status() -> dict:
@@ -93,6 +101,7 @@ def create_app(sup: "Supervisor") -> FastAPI:
             "recent": [{"id": c["id"], "title": c["title"], "streamer": c["streamer"], "score": c["score"],
                         "status": c["approval_status"], "file": c["file_path"],
                         "ready_s": (c.get("timings") or {}).get("total_since_moment")} for c in recent],
+            "learning": progress(sup.cfg, sup.db),
             "health": {"profile": sup.cfg.settings.hardware_profile, "queue": sup.queue.qsize(),
                        "pipeline": sup.pipeline_summary(),
                        "free_gb": round(shutil.disk_usage(ROOT).free / 1e9),
@@ -114,8 +123,10 @@ def create_app(sup: "Supervisor") -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/clips/{clip_id}/reject")
-    async def reject(clip_id: int) -> dict:
-        if not await sup.reject_clip(clip_id):
+    async def reject(clip_id: int, reason: str = "") -> dict:
+        if reason and reason not in REJECT_REASONS:
+            raise HTTPException(422, "unknown reason")
+        if not await sup.reject_clip(clip_id, reason):
             raise HTTPException(409, "clip is not pending")
         return {"ok": True}
 

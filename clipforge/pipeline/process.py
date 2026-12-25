@@ -24,6 +24,7 @@ from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from .quality import FLAG_PENALTY, check_quality
 from .rank import Example, NotJudged, RankContext, RankResult, example_lines, rank
+from .taste import EXPLORE, adjustment as taste_points, load as load_taste, notes as taste_notes, tag as tag_clip
 from .transcribe import Transcript, Word, transcribe
 from .window import full_thought, refine_window
 
@@ -208,10 +209,17 @@ def _record_judgment(db: Database, job: MomentJob, usage: dict, j: Judgment | No
 
 
 async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list[Example] | None = None,
+                       learned: dict | None = None,
                        cache_dir: Path | None = None) -> Judgment:
     """Transcribe, grab frames and ask the AI editor. Renders nothing.
     `eval` calls this directly, so it measures the same judgment live uses."""
     s = cfg.settings
+    if learned is None:         # `eval` passes its own examples and must not use live choices
+        learned = load_taste(cfg) if taste is None else {}
+    # Always hiding what the owner used to dislike would leave nothing new to learn from.
+    testing = bool(learned.get("counts")) and not job.force and int(job.moment_ts) % EXPLORE == 0
+    if testing:
+        learned = {}
     timings: dict[str, float] = {}
     info = await asyncio.to_thread(ff.probe, job.snapshot_path)
     snapshot_dur = info["duration"]
@@ -244,6 +252,7 @@ async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list
         chat_z=job.chat_z, audio_z=job.audio_z, motion_z=job.motion_z, start_s=start, end_s=end,
         quality_flags=flags, words=transcript.words, chat_sample=job.chat_sample,
         snapshot_dur=snapshot_dur, taste=owner_examples(db) + labeled_examples(db) if taste is None else taste, frames=stills,
+        notes=taste_notes(learned.get("rules") or {}),
         context_lines=job.context_lines, viewer_titles=job.viewer_titles, signals=job.signals,
         strong=job.strong, cache_dir=cache_dir, sound=job.sound, force=job.force,
         more_frames=lambda t: ff.grab_frames(job.snapshot_path, payoff_times(snapshot_dur, t), stills_dir / "payoff"))
@@ -269,6 +278,15 @@ async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list
         elif not job.force:
             result.verdict, result.reason = "skip", f"no clean cut: it starts or ends mid-sentence. {result.reason}"
     score = max(0.0, result.score - FLAG_PENALTY * len(flags))
+    if result.verdict.lower() != "skip" and learned.get("counts") and not job.force:
+        said = " ".join(w.w for w in transcript.words if start - 0.1 <= w.start <= end)
+        tags = await tag_clip(cfg, db, result.what_happens, said, job.snapshot_path, start, end, cache_dir=cache_dir)
+        points, because = taste_points(tags, learned["counts"])
+        if points:
+            score = max(0.0, min(100.0, score + points))
+            result.reason += f" [your taste {points:+.0f}: {because}]"
+    if testing:
+        result.reason += " [judged without your taste, to test it]"
     rejected = result.verdict.lower() == "skip" or score < s.rank.min_score_to_render
     if rejected and result.verdict.lower() != "skip":
         result.reason = f"score {score:.0f}, needs {s.rank.min_score_to_render:.0f}. {result.reason}"
