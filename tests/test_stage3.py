@@ -228,3 +228,24 @@ def test_a_contact_sheet_replaces_the_separate_frames(tmp_path):
         assert im.size == (1200, 450)
     (tmp_path / "s1.jpg").write_bytes(b"broken")
     assert rank_mod.contact_sheet(ctx.frames)[1] == [0.0, 10.0, 15.0]       # one bad frame does not sink the rest
+
+
+def test_a_judge_that_thinks_too_long_answers_directly_on_the_retry(sup, api, tmp_path):
+    sup.cfg.settings.rank.judge_thinks = True
+    asked, create = [], api.create
+
+    async def spy(**kw):
+        asked.append((kw["extra_body"]["thinking"]["type"], kw["max_tokens"]))
+        return await create(**kw)
+    api.create = spy
+    api.replies = [json.dumps(TRIAGE), "", json.dumps(JUDGE)]
+    ctx = make_ctx(tmp_path)
+    ctx.words = WORDS
+    assert asyncio.run(rank_mod.rank(ctx, sup.cfg)).verdict == "post"
+    r = sup.cfg.settings.rank
+    assert asked == [("disabled", r.triage_max_tokens), ("enabled", r.max_tokens + 6000), ("disabled", r.max_tokens)]
+
+
+def test_skip_on_the_reasons_page_saves_typed_text():
+    from clipforge.label import WHY_PAGE
+    assert "if($('why').value.trim()!==all[i].reason)return save()" in WHY_PAGE

@@ -449,6 +449,9 @@ async def _ask(ctx: RankContext, cfg: Config, db: Database | None, with_frames: 
 async def _call(ctx: RankContext, cfg: Config, db: Database | None, with_frames: bool, system: str,
                 triage: Triage | None, parse: Callable, max_tokens: int):
     timeout = max(cfg.settings.rank.timeout_s, 40.0) if with_frames else cfg.settings.rank.timeout_s
+    think = triage is not None and cfg.settings.rank.judge_thinks
+    if think:                       # the thinking counts as reply tokens and takes a while
+        timeout, max_tokens = max(timeout, 150.0), max_tokens + 6000
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user_content(ctx, cfg.category_hints, with_frames=with_frames, triage=triage,
@@ -461,11 +464,14 @@ async def _call(ctx: RankContext, cfg: Config, db: Database | None, with_frames:
             max_tokens=max_tokens, response_format={"type": "json_object"},
             # DeepSeek models think by default: slow, and the thinking
             # used up the token budget so the answer came back empty.
-            extra_body={"thinking": {"type": "disabled"}}), timeout)
+            extra_body={"thinking": {"type": "enabled" if think else "disabled"}}), timeout)
         try:
             return parse(content)
         except (ValueError, TypeError, ValidationError) as exc:
             log.warning("bad rank JSON (attempt %d): %s", attempt + 1, exc)
-            messages.append({"role": "assistant", "content": content})
+            if think:                   # it ran out of room: answer directly this time
+                think, max_tokens = False, max_tokens - 6000
+            if content:
+                messages.append({"role": "assistant", "content": content})
             messages.append({"role": "user", "content": "Return valid json only, matching the example."})
     raise ValueError("no valid json after a retry")

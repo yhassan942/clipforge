@@ -3,11 +3,10 @@
 **Current stage:** 3 in progress. Stage 2 closed with its **target missed** by one moment on each side.
 
 ## Stage 3 so far (tuning set only; the held-back set has not been scored)
-- Triage, then a judge that must prove its claim; score computed in code. On the 32 moments past the gate it
-  says "post" to 11 of 16 good and 5 of 16 bad (old editor: 2 and 0). Best guess on unseen channels: 11 of 18
-  good kept, 8 to 10 bad. Target: 13 of 18 kept, at most 1 in 5 bad.
-- 3x3 sheet: same quality, 6,100 tokens instead of 8,300. Examples: no clear gain yet. API spend: about $0.32.
-- Waiting for the owner: reasons for 12 good moments (`/why`), labels for 64 new held-back moments (`/label`).
+- Triage, then a judge that must prove its claim; score computed in code. The old editor passed 2 good, 0 bad.
+- Fast judge (on now): passes 11 good, 5 bad of 32; $0.0025 and 6,700 tokens per moment.
+- Judge that thinks (`rank.judge_thinks`): 11 good, 3 bad; $0.0095 and 13,500 tokens. Target: 13 good, at most 3 bad.
+- Waiting for the owner: thinking on or off, 64 held-back labels (`/label`), optional reasons (`/why`).
 
 ## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0). Target: keep 17 of 18, drop 15 of 30
 | | Keeps good | Drops bad | AI calls per hour |
@@ -23,7 +22,7 @@ editor rejected 14 of the 16 good moments it saw.
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
 Precision 1 of 2 (50%), recall 1 of 18 (6%), $0.0018 per judged candidate. Good moments lost at: detector
 10, evidence gate 5, AI editor 2. 29 of 48 moments have no chat log. Second run identical, $0.
-Labels: 20 good, 53 bad, 5 skipped. Tests: 197 pass.
+Labels: 20 good, 53 bad, 5 skipped. Tests: 199 pass.
 
 ## Decisions
 - Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).

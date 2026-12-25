@@ -91,6 +91,7 @@ class RankCfg(BaseModel):
     triage_max_tokens: int = 350
     min_score_to_render: float = 60    # computed from the ratings: 45% payoff, 30% hook, 25% standalone
     contact_sheet: bool = False        # one 3x3 picture instead of separate frames
+    judge_thinks: bool = False         # let the judge reason before it answers: slower, more tokens
     min_payoff: float = 5              # each rating (0 to 10) has its own minimum
     min_hook: float = 4
     min_standalone: float = 4

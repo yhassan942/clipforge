@@ -70,6 +70,7 @@ rank:
   max_tokens: 1400
   triage_max_tokens: 350         # the first, short call that drops most moments
   contact_sheet: true            # one 3x3 picture instead of separate frames: same quality, about 25% fewer tokens
+  judge_thinks: false            # true: better picks, about 4x the cost per moment and slower
   min_score_to_render: 50        # computed from the ratings: 45% payoff, 30% hook, 25% standalone (raise to be pickier)
   min_payoff: 5                  # each rating (0 to 10) also has its own minimum,
   min_hook: 4                    # so a strong hook cannot rescue a weak payoff

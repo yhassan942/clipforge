@@ -101,7 +101,7 @@ async function save(){
     if(!r.ok)throw new Error(r.status);m.reason=reason;m.kind=kind;i++;show()}
   catch(e){$('err').textContent='Not saved ('+e.message+'). Try again.'}
 }
-$('save').onclick=save;$('skip').onclick=()=>{if(i<all.length){i++;show()}};$('back').onclick=()=>{if(i>0){i--;show()}};
+$('save').onclick=save;$('skip').onclick=()=>{if(i>=all.length)return;if($('why').value.trim()!==all[i].reason)return save();i++;show()};$('back').onclick=()=>{if(i>0){i--;show()}};
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();save()}});
 fetch('/api/why').then(r=>r.json()).then(d=>{all=d;i=Math.max(0,all.findIndex(m=>!m.reason));if(all.every(m=>m.reason))i=all.length;show()})
   .catch(e=>$('err').textContent='Could not load: '+e.message);
