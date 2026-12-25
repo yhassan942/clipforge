@@ -12,6 +12,7 @@ import time
 
 import httpx
 
+from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from ..util.retry import with_retry
 from . import LiveStatus, stream_url
@@ -150,7 +151,7 @@ def _ytdlp_live_info(handle: str) -> dict | None:
     Costs no YouTube API quota."""
     try:
         proc = subprocess.run(
-            ["yt-dlp", "--dump-json", "--no-download", "--no-warnings", "--playlist-items", "1",
+            [ff.tool("yt-dlp"), "--dump-json", "--no-download", "--no-warnings", "--playlist-items", "1",
              stream_url("youtube", handle)],
             capture_output=True, text=True, timeout=45)
     except (FileNotFoundError, subprocess.TimeoutExpired):

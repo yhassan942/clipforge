@@ -159,7 +159,7 @@ def replay(
         out = cfg.path("vods", "%(id)s.%(ext)s")
         out.parent.mkdir(parents=True, exist_ok=True)
         typer.echo("Downloading the VOD...")
-        proc = subprocess.run(["yt-dlp", "-f", "best[height<=1080]", "-o", str(out), "--print",
+        proc = subprocess.run([ff.tool("yt-dlp"), "-f", "best[height<=1080]", "-o", str(out), "--print",
                                "after_move:filepath", source], capture_output=True, text=True)
         if proc.returncode != 0:
             typer.echo(proc.stderr[-800:])

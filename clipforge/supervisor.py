@@ -353,12 +353,17 @@ def cleanup_disk(cfg: Config, active_buffer_dirs: set[str]) -> None:
             if now - entry.stat().st_mtime > max_age:
                 shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
 
+    # Only what the live app makes counts. Test footage and archives in the same
+    # folder are not ours to make room for by deleting clips.
+    def used() -> int:
+        return sum(_dir_size(data / name) for name, _ in rules if (data / name).exists())
+
     cap = cfg.settings.storage.max_total_gb * 1e9
-    if not data.exists() or _dir_size(data) <= cap:
+    if used() <= cap:
         return
     victims = sorted([e for n in ("snapshots", "clips") if (data / n).exists() for e in (data / n).iterdir()],
                      key=lambda e: e.stat().st_mtime)
     for entry in victims:
         shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
-        if _dir_size(data) <= cap * 0.9:
+        if used() <= cap * 0.9:
             break

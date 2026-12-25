@@ -80,7 +80,7 @@ class Recorder:
         # A new file prefix per run so a restart never overwrites kept segments.
         pattern = str(self.out_dir / f"r{self._run}_%05d.ts")
         self._streamlink = subprocess.Popen(
-            ["streamlink", "--stdout", "--retry-streams", "5", "--retry-open", "3",
+            [ff.tool("streamlink"), "--stdout", "--retry-streams", "5", "--retry-open", "3",
              "--twitch-disable-ads", self.url, self._quality()],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self._ffmpeg = subprocess.Popen(

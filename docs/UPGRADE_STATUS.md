@@ -9,7 +9,7 @@
 | Held-back set, one run (2 good, 23 bad) | 0 | 8 | same |
 - **Labels may be unreliable:** the median gap between labels was 4 s, but previews start 20 s before the moment.
 - Tuning: about 20,000 tokens per passed clip (Stage 1: 34,000). Every rejection has a stored reason.
-- One transcription failed during the held-back run (empty-array error in Whisper); not fixed yet.
+- One transcription failed during the held-back run (a Whisper library crash); fixed since, not re-scored.
 - `rank.judge_thinks` is off (owner's choice): fewer bad picks in one trial, about 4x the cost.
 - 64 moments from 8 new channels stay unlabeled. Later: measure the owner's approvals and rejections instead.
 
@@ -24,7 +24,7 @@ Full eval after Stage 2: precision 2 of 2, recall 2 of 18.
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
 Precision 1 of 2 (50%), recall 1 of 18 (6%), $0.0018 per judged candidate. Good moments lost at: detector
 10, evidence gate 5, AI editor 2. 29 of 48 moments have no chat log. Second run identical, $0.
-Labels: 20 good, 53 bad, 5 skipped. Tests: 199 pass.
+Labels: 20 good, 53 bad, 5 skipped. Tests: 205 pass.
 ## Decisions
 - Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).
 - Moments come from peaks the live run stored and from viewer-clip bursts. Channels are never split.

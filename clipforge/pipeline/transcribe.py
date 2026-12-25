@@ -121,6 +121,16 @@ def decode_audio(path: Path) -> np.ndarray:
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def spread_words(lines: list[Word]) -> list[Word]:
+    """Whole lines as single words, their time shared evenly."""
+    out = []
+    for line in lines:
+        parts = line.w.split()
+        step = (line.end - line.start) / max(1, len(parts))
+        out += [Word(w, line.start + i * step, line.start + (i + 1) * step) for i, w in enumerate(parts)]
+    return out
+
+
 # Clip jobs come first on the GPU. The live transcriber (which listens to
 # every segment of every stream) waits while any clip job wants the GPU.
 _clip_waiting = 0
@@ -190,6 +200,12 @@ def transcribe_audio(audio: np.ndarray, *, low_priority: bool = False, _retry_on
                 else:
                     words.append(Word(segment.text.strip(), float(segment.start), float(segment.end)))
     except Exception as exc:
+        if word_timestamps and isinstance(exc, IndexError):
+            # faster-whisper crashes when a line gets no word times back. Take
+            # whole lines and spread their words evenly: good enough to judge by.
+            log.warning("no word times for this audio (%s); using line times", exc)
+            t = transcribe_audio(audio, low_priority=low_priority, _retry_on_cpu=_retry_on_cpu, word_timestamps=False)
+            return Transcript(spread_words(t.words), t.language)
         if _retry_on_cpu and any(k in str(exc).lower() for k in ("cublas", "cudnn", "cuda", "cannot be loaded")):
             # The GPU libraries are missing. Captions on the CPU are slower
             # and a little less accurate, but far better than none.

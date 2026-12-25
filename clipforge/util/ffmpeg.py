@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from functools import lru_cache
 from pathlib import Path
@@ -25,8 +26,14 @@ class FFmpegError(RuntimeError):
     pass
 
 
-def have(tool: str) -> bool:
-    return shutil.which(tool) is not None
+def tool(name: str) -> str:
+    """Path of a command-line program. pip puts streamlink and yt-dlp next to
+    this Python, which is not on PATH unless the environment is activated."""
+    return shutil.which(name, path=str(Path(sys.executable).parent)) or shutil.which(name) or name
+
+
+def have(name: str) -> bool:
+    return shutil.which(tool(name)) is not None
 
 
 def run(args: list[str], *, cwd: Path | None = None, timeout: float = 300) -> subprocess.CompletedProcess:
