@@ -4,9 +4,9 @@
 
 ## Stage 3 so far (tuning set only; the held-back set has not been scored)
 - Triage, then a judge that must prove its claim; score computed in code. The old editor passed 2 good, 0 bad.
-- Fast judge (on now): passes 11 good, 5 bad of 32; $0.0025 and 6,700 tokens per moment.
+- **Fast judge (owner's choice):** passes 11 good, 5 bad of 32; $0.0025 and 6,700 tokens per moment.
 - Judge that thinks (`rank.judge_thinks`): 11 good, 3 bad; $0.0095 and 13,500 tokens. Target: 13 good, at most 3 bad.
-- Waiting for the owner: thinking on or off, 64 held-back labels (`/label`), optional reasons (`/why`).
+- Waiting for the owner: 64 held-back labels (`/label`), optional reasons (`/why`).
 
 ## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0). Target: keep 17 of 18, drop 15 of 30
 | | Keeps good | Drops bad | AI calls per hour |
