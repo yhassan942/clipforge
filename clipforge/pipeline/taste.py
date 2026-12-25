@@ -1,8 +1,9 @@
 """Learns what the owner likes from the clips they approve and reject.
 
 After every few decisions the AI compares the two groups and writes short rules.
-Code then checks each rule against the clips it names: a rule needs at least two
-watched clips behind it and more support than exceptions, or it is thrown away.
+A second call, not told what the owner decided, lists the clips each rule fits.
+Code counts: a rule needs two clips behind it and must fit its own group at least
+twice as often as the other, or it is thrown away.
 The rules go to the editor with every new moment.
 
 Each clip also gets three tags (is the streamer on camera, what carries the clip,
@@ -129,31 +130,36 @@ def facts_of(clip: dict) -> dict:
             "said": " ".join(said)[:500]}
 
 
-def describe(clip: dict, facts: dict) -> str:
+def describe(clip: dict, facts: dict, *, blind: bool = False) -> str:
+    """`blind` leaves out what the owner decided and why."""
     liked = clip["approval_status"] == "approved"
-    why = f" Owner's reason: {clip['reject_reason']}." if not liked and clip.get("reject_reason") else ""
-    return (f"C{clip['id']} {'APPROVED' if liked else 'REJECTED'} | {clip['streamer']} | {clip['clip_type'] or 'other'} | "
+    why = f" Owner's reason: {clip['reject_reason']}." if not blind and not liked and clip.get("reject_reason") else ""
+    mark = "" if blind else " APPROVED" if liked else " REJECTED"
+    return (f"C{clip['id']}{mark} | {clip['streamer']} | {clip['clip_type'] or 'other'} | "
             f"streamer on camera: {facts['tags'].get('on_camera', 'unknown')} | {facts['seconds']} s | {facts['words_per_s']} words per second\n"
             f"  What happens: {clip['what_happens']}{why}\n  Said: {facts['said'] or '(nothing)'}")
 
 
-def checked(rules: list, right: set[str], wrong: set[str]) -> list[dict]:
-    """Only rules the owner's real choices support."""
+def checked(rules: list, fits: dict, right: set[str], wrong: set[str]) -> list[dict]:
+    """Only rules the owner's real choices support. `fits` maps a rule to the
+    clips it is true of, found without knowing what the owner decided. A rule
+    must also be truer of its own group: one that fits every clip says nothing."""
     out = []
-    for r in rules if isinstance(rules, list) else []:
-        if not isinstance(r, dict) or not str(r.get("rule", "")).strip():
-            continue
-        cited = {str(c) for c in r.get("clips") or []}
-        support = cited & right
-        against = (cited | {str(c) for c in r.get("exceptions") or []}) & wrong
-        if len(support) >= 2 and len(support) > len(against):
-            out.append({"rule": " ".join(str(r["rule"]).split())[:240], "support": len(support), "against": len(against),
-                        "also_good": len({c for c in cited if c.startswith("G")})})
-    return sorted(out, key=lambda r: (r["against"] - r["support"]))[:4]
+    for rule in rules:
+        found = {str(c) for c in fits.get(rule) or []}
+        support, against = len(found & right), len(found & wrong)
+        if support >= 2 and support / len(right) >= 2 * against / max(1, len(wrong)):
+            out.append({"rule": rule, "support": support, "against": against})
+    return sorted(out, key=lambda r: r["against"] / max(1, len(wrong)) - r["support"] / len(right))[:4]
+
+
+def _rules(raw: object) -> list[str]:
+    found = [" ".join(str(r.get("rule") or "").split())[:240] for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    return [r for r in dict.fromkeys(found) if r][:6]
 
 
 async def study(cfg: Config, db: Database, clips: list[dict], facts: dict, *, cache_dir: Path | None = None) -> dict:
-    """One AI call: the rules behind these choices, checked."""
+    """The rules behind these choices: one AI call to write them, one to check them."""
     groups = [[c for c in clips if c["approval_status"] == s][:MAX_EACH] for s in ("approved", "rejected")]
     liked, turned_down = ({f"C{c['id']}" for c in g} for g in groups)
     text = "\n".join(describe(c, facts[str(c["id"])]) for g in groups for c in g)
@@ -161,13 +167,26 @@ async def study(cfg: Config, db: Database, clips: list[dict], facts: dict, *, ca
                     "AND COALESCE(what_happens, '') != '' ORDER BY id")
     if good:
         text += "\n\nOlder moments marked good (cross-check only):\n" + "\n".join(f"G{g['id']}: {g['what_happens']}" for g in good)
-    ctx = SimpleNamespace(cache_dir=cache_dir, usage={"input": 0, "output": 0, "cost": 0.0, "cached": 0, "calls": 0})
-    reply = await ai._complete(ctx, cfg, db, dict(
-        model=await ai.resolve_model(cfg), temperature=0, max_tokens=1200, response_format={"type": "json_object"},
-        messages=[{"role": "system", "content": ai._template("taste_system.txt")}, {"role": "user", "content": text}],
-        extra_body={"thinking": {"type": "disabled"}}), 60.0)
-    raw = ai._json_object(reply)
-    return {"wants": checked(raw.get("wants"), liked, turned_down), "avoids": checked(raw.get("avoids"), turned_down, liked)}
+
+    async def ask(template: str, content: str) -> dict:
+        ctx = SimpleNamespace(cache_dir=cache_dir, usage={"input": 0, "output": 0, "cost": 0.0, "cached": 0, "calls": 0})
+        return ai._json_object(await ai._complete(ctx, cfg, db, dict(
+            model=await ai.resolve_model(cfg), temperature=0, max_tokens=1500, response_format={"type": "json_object"},
+            messages=[{"role": "system", "content": ai._template(template)}, {"role": "user", "content": content}],
+            extra_body={"thinking": {"type": "disabled"}}), 60.0))
+
+    raw = await ask("taste_system.txt", text)
+    wants, avoids = _rules(raw.get("wants")), _rules(raw.get("avoids"))
+    if not wants and not avoids:
+        return {"wants": [], "avoids": []}
+    # The AI is generous about its own rules, so a second call matches them to
+    # the clips blind (by id, not by group) and code does the counting.
+    names = {f"R{n}": rule for n, rule in enumerate(dict.fromkeys(wants + avoids), 1)}
+    shown = sorted((c for g in groups for c in g), key=lambda c: c["id"])
+    answer = await ask("fit_system.txt", "\n".join(f"{k}: {v}" for k, v in names.items()) + "\n\n"
+                       + "\n".join(describe(c, facts[str(c["id"])], blind=True) for c in shown))
+    fits = {rule: answer.get(k) if isinstance(answer.get(k), list) else [] for k, rule in names.items()}
+    return {"wants": checked(wants, fits, liked, turned_down), "avoids": checked(avoids, fits, turned_down, liked)}
 
 
 _busy = False

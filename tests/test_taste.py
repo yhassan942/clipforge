@@ -15,7 +15,8 @@ from test_rework import make_ctx, make_source, sup  # noqa: F401
 from test_stage0 import api  # noqa: F401
 
 RULES = {"wants": [{"rule": "A comeback to chat.", "clips": ["C1", "C2", "G9"], "exceptions": []}],
-         "avoids": [{"rule": "A menu changes.", "clips": ["C3", "C4"], "exceptions": ["C1"]}]}
+         "avoids": [{"rule": "A menu changes.", "clips": ["C3", "C4"], "exceptions": ["C1"]}],
+         "R1": ["C1", "C2"], "R2": ["C3", "C4"]}        # one reply that answers both calls
 
 
 def add(sup, status="pending", what="He snaps at chat.", **fields):
@@ -31,14 +32,29 @@ def four(sup):
 
 
 def test_a_rule_must_be_backed_by_real_choices():
-    right, wrong = {"C1", "C2", "C3"}, {"C7", "C8"}
-    keep = lambda **r: taste.checked([{"rule": "x", **r}], right, wrong)
-    assert keep(clips=["C1", "C2"])[0]["support"] == 2
-    assert not keep(clips=["C1", "C99"])                                # made-up clip
-    assert not keep(clips=["C1", "G1", "G2"])                           # quick labels are not evidence
-    assert not keep(clips=["C1", "C2", "C7"], exceptions=["C8"])        # as many against as for
-    assert not keep(clips=["C1", "C1"]) and not keep(clips=["C7", "C8"])
-    assert taste.checked("nonsense", right, wrong) == [] == taste.checked([None, {"rule": ""}], right, wrong)
+    right, wrong = {"C1", "C2", "C3"}, {"C7", "C8", "C9"}
+    keep = lambda *clips: taste.checked(["x"], {"x": list(clips)}, right, wrong)
+    assert keep("C1", "C2") == [{"rule": "x", "support": 2, "against": 0}]
+    assert not keep("C1", "C99") and not keep("C1", "C1") and not keep("C7", "C8")      # made up, repeated, wrong side
+    assert keep("C1", "C2", "C7") and not keep("C1", "C2", "C7", "C8")
+    assert not keep("C1", "C2", "C3", "C7", "C8")                                       # true of nearly every clip
+    assert taste.checked(["x"], {}, right, wrong) == []
+    assert taste._rules("nonsense") == [] == taste._rules([None, {"rule": ""}, {"rule": None}])
+
+
+def test_the_check_is_blind_and_overrules_the_rule_writer(sup, api):
+    four(sup)
+    asked, create = [], api.create
+
+    async def spy(**kw):
+        asked.append(str(kw["messages"][1]["content"]))
+        return await create(**kw)
+    api.create = spy
+    api.replies = [json.dumps(RULES), json.dumps({"R1": ["C1", "C2", "C3", "C4"], "R2": ["C3", "C4"]})]
+    assert asyncio.run(taste.learn(sup.cfg, sup.db)) is True
+    rules = taste.load(sup.cfg)["rules"]
+    assert rules == {"wants": [], "avoids": [{"rule": "A menu changes.", "support": 2, "against": 0}]}
+    assert "APPROVED" in asked[0] and not re.search("APPROVED|REJECTED|reason", asked[1])
 
 
 def test_it_learns_keeps_history_and_only_updates_after_enough_new_choices(sup, api):
@@ -47,13 +63,13 @@ def test_it_learns_keeps_history_and_only_updates_after_enough_new_choices(sup, 
     api.replies = [json.dumps(RULES)]
     assert asyncio.run(taste.learn(sup.cfg, sup.db)) is True
     data = taste.load(sup.cfg)
-    assert data["rules"]["wants"] == [{"rule": "A comeback to chat.", "support": 2, "against": 0, "also_good": 1}]
-    assert data["rules"]["avoids"][0]["against"] == 1 and len(data["history"]) == 1
+    assert data["rules"]["wants"] == [{"rule": "A comeback to chat.", "support": 2, "against": 0}]
+    assert data["rules"]["avoids"][0]["against"] == 0 and len(data["history"]) == 1
     assert data["facts"]["1"]["said"] == "you are wrong about my car" and data["counts"] == {"all": [2, 4]}
     add(sup, "rejected"), add(sup, "approved")
-    assert asyncio.run(taste.learn(sup.cfg, sup.db)) is False and len(api.calls) == 1      # 2 new: not yet
+    assert asyncio.run(taste.learn(sup.cfg, sup.db)) is False and len(api.calls) == 2      # 2 new: not yet
     add(sup, "approved")
-    assert asyncio.run(taste.learn(sup.cfg, sup.db)) is True and len(api.calls) == 2
+    assert asyncio.run(taste.learn(sup.cfg, sup.db)) is True and len(api.calls) == 4
 
 
 @pytest.mark.parametrize("reply", ["not json", '{"wants": [], "avoids": []}', '{"wants": [{"rule": "x", "clips": ["C99"]}]}',
