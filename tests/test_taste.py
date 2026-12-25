@@ -117,6 +117,22 @@ def test_taste_drops_a_clip_but_never_one_you_asked_for_or_an_eval(sup, tmp_path
     assert not j.rejected and not seen["notes"] and "tagged" not in seen
 
 
+def test_a_bad_cut_or_layout_does_not_count_against_the_moment(sup, api):
+    from clipforge.approve import REJECT_REASONS
+    assert set(taste.EDIT_REASONS) < set(REJECT_REASONS)           # renaming one must not break this
+    four(sup)
+    for why in taste.EDIT_REASONS:
+        add(sup, "rejected", what=f"Badly made: {why}", reject_reason=why)
+    add(sup, "rejected", what="A dull menu.", reject_reason="no payoff")
+    api.replies = [json.dumps(RULES)]
+    assert asyncio.run(taste.learn(sup.cfg, sup.db)) is True
+    data = taste.load(sup.cfg)
+    assert data["counts"]["all"] == [2, 5] and data["learned_from"] == 5
+    texts = [e.text for e in process.owner_examples(sup.db)]
+    assert "A dull menu." in texts and not any(t.startswith("Badly made") for t in texts)
+    assert taste.progress(sup.cfg, sup.db)["recent"] == {"approved": 2, "of": 8}       # the score still counts them
+
+
 def test_it_waits_for_both_kinds_and_ignores_clips_without_a_description(sup, api):
     for _ in range(5):
         add(sup, "rejected"), add(sup, "approved", what="")

@@ -33,6 +33,8 @@ MIN_EACH = 2            # approved and rejected clips needed before learning any
 MAX_EACH = 25           # newest clips of each group shown to the AI
 TAGS = {"on_camera": ("yes", "no"), "carried_by": ("words", "reaction", "screen"),
         "line": ("joke", "comeback", "opinion", "disbelief", "comment", "none")}
+# Rejected for how the clip was made, not for the moment: says nothing about taste.
+EDIT_REASONS = ("cut starts or ends wrong", "duplicate of another clip", "bad layout or video")
 WEIGHT, MOST = 70, 20   # points per 100% difference in approval, and the most taste can move a score
 EXPLORE = 8             # one in this many moments is judged without the learned taste, to keep testing it
 
@@ -115,6 +117,10 @@ def adjustment(tags: dict, counts: dict) -> tuple[float, str]:
     return round(points, 1), (min if points < 0 else max)(moves)[1]
 
 
+def about_taste(clips: list[dict]) -> list[dict]:
+    return [c for c in clips if c["approval_status"] == "approved" or c.get("reject_reason") not in EDIT_REASONS]
+
+
 def facts_of(clip: dict) -> dict:
     """What the words tell, for free. `tags` is filled in by learn()."""
     start, end = clip["start_s"], clip["end_s"]
@@ -175,15 +181,16 @@ async def learn(cfg: Config, db: Database, *, force: bool = False) -> bool:
         await asyncio.sleep(0.2)
     _busy = True
     try:
-        clips, data = decided(db), load(cfg)
+        clips, data = about_taste(decided(db)), load(cfg)
         new = [c for c in clips if str(c["id"]) not in data["facts"]]
         for c in new:
             fact = data["facts"][str(c["id"])] = facts_of(c)
             video = Path(c.get("snapshot_path") or "")
             if video.is_file() and cfg.env.get("DEEPSEEK_API_KEY"):
                 fact["tags"] = await tag(cfg, db, c["what_happens"], fact["said"], video, c["start_s"], c["end_s"])
-        if new:
-            data["counts"] = tally(clips, data["facts"])       # every tap counts at once; the rules wait for a few
+        counts = tally(clips, data["facts"])
+        if new or counts != data.get("counts"):
+            data["counts"] = counts         # every tap counts at once; the rules wait for a few
             save(cfg, data)
         yes = sum(c["approval_status"] == "approved" for c in clips)
         if min(yes, len(clips) - yes) < MIN_EACH or not cfg.env.get("DEEPSEEK_API_KEY"):
