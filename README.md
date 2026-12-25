@@ -31,7 +31,7 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Watches many streams at once.** It keeps a list of priority streamers and also finds the hottest live streams in categories you choose. It records each one into a rolling 15-minute buffer on disk.
 - **Detects moments in real time.** Chat activity, the streamer's loudness and on-screen motion are each compared with that stream's own recent baseline, then combined into one "hype" score per second.
 - **Requires evidence before clipping.** A spike is only a candidate. A clip goes ahead only when independent signals agree: viewers clipping it themselves, the streamer saying "clip that" or reacting out loud, chat actually laughing, a voice spike, a sharp change on screen.
-- **Edits like a person would.** An LLM editor looks at the transcript, eight still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
+- **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
 - **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
 - **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants.
 - **Publishes.** Approved clips come back as a ready-to-post bundle (file and caption), and can upload to YouTube automatically.
@@ -52,7 +52,7 @@ flowchart LR
     end
     subgraph Pipeline["Clip pipeline (worker pool)"]
         T[Transcribe snapshot<br/>word timestamps]
-        A[AI editor<br/>transcript + 8 frames +<br/>context → JSON verdict]
+        A[AI triage, then judge<br/>transcript + frames +<br/>context → JSON ratings]
         P[Edit plan<br/>jump cuts · cold open · zoom]
         F[Framing<br/>content box · layout]
         X[Render<br/>one ffmpeg filter graph<br/>NVENC / x264]
@@ -100,7 +100,7 @@ Otherwise two different groups must agree: the streamer (voice and words), the a
 Whisper transcribes every 10-second segment of every stream, so the system can hear the streamer react, and it also transcribes each clip in full. Both use one loaded model. Clip jobs register intent before they wait for the GPU, and the live transcriber yields while any clip job is waiting. When the live transcriber falls behind, it drops old segments per stream rather than building a backlog, because fresh speech is worth more than complete speech. On a CPU-only machine it switches itself off.
 
 ### 5. An AI editor that degrades gracefully
-The editor (DeepSeek, through the OpenAI-compatible SDK) gets a structured prompt: the transcript with timestamps, eight JPEG frames (spread across the footage plus three around the peak), two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. It returns validated JSON: verdict, score, cut points, payoff second, framing, title, hook and hashtags. If a call fails, it is retried once with the frames. If there is still no verdict, the moment is held and retried until it goes stale; nothing is rendered without one. A daily cost cap is enforced from logged token usage.
+The editor (DeepSeek, through the OpenAI-compatible SDK) works in two calls. A short triage call drops clear misses. Survivors go to a judge, which sees up to nine frames around the payoff, argues for and against the clip, and must back its claim with a quote or a frame that code can check. Each call gets one contact sheet of frames, the transcript with timestamps, two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. The judge returns validated JSON: verdict, ratings, cut points, payoff second, framing, title, hook and hashtags. Code computes the score from the ratings, applies a minimum to each, and stores a reason for every rejection. If a call fails, it is retried once with the frames. If there is still no verdict, the moment is held and retried until it goes stale; nothing is rendered without one. A daily cost cap is enforced from logged token usage.
 
 ### 6. Editing as a pure function compiled to one ffmpeg graph
 `plan_edit()` takes the cut, the word timings, the quiet intervals (50 ms RMS against the clip's own median) and the payoff second, and returns an ordered list of pieces. It cuts gaps that are both wordless and quiet, so a scream is never cut. It protects the payoff, removes at most 40% of the clip, adds a cold open when the setup is longer than six seconds, and adds a punch-in zoom on the payoff. Because it is pure, it is unit-tested without ffmpeg. The renderer then compiles the plan into a single `filter_complex`: layout once per input, `split`/`trim` per piece, 10 ms audio fades at every cut, `concat`, subtitles, then `loudnorm`. The cold open reads its own copy of the input, so `split` never has to buffer out-of-order frames. Caption timings are remapped onto the edited timeline.
@@ -184,7 +184,7 @@ Everything is in `config/`, and every option is commented.
 | `glossary.yaml` | Fixes for names the transcriber gets wrong |
 
 Common tuning:
-- **Clip volume** is controlled by `rank.min_score_to_render` (default 72). There is no hourly cap: the editor's score decides.
+- **Clip volume** is controlled by `rank.min_score_to_render` (default 50). There is no hourly cap: the editor's score decides.
 - **Evidence strictness** is `signals.min_signals` (default 2).
 - **Edits:** each of `edit.jump_cuts`, `edit.cold_open` and `edit.zoom_on_payoff` can be turned off.
 

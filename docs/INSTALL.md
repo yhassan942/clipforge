@@ -177,7 +177,7 @@ Without Discord, review clips in the dashboard at http://127.0.0.1:8000.
 1. Create an account at https://platform.deepseek.com, add credit, and create an API key.
 2. Paste it as `DEEPSEEK_API_KEY`.
 
-The editor makes one call per candidate, with frames attached. The default spend limit is $3 a day (`rank.daily_cost_cap_usd`). Past the limit, or with no key, nothing is rendered: moments are held for up to 15 minutes, then dropped. The model name is `rank.model`. If it isn't offered, ClipForge picks the newest available "flash" model.
+The editor makes one short call per candidate and a second, longer one for those that survive, with frames attached. The default spend limit is $3 a day (`rank.daily_cost_cap_usd`). Past the limit, or with no key, nothing is rendered: moments are held for up to 15 minutes, then dropped. The model name is `rank.model`. If it isn't offered, ClipForge picks the newest available "flash" model.
 
 ### YouTube upload
 

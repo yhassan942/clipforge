@@ -1,29 +1,30 @@
 # Upgrade status
 
-**Current stage:** 3 in progress. Stage 2 closed with its **target missed** by one moment on each side.
+**Current stage:** Stage 3 closed by the owner with its **target not met**. Stage 4 not started.
 
-## Stage 3 so far (tuning set only; the held-back set has not been scored)
-- Triage, then a judge that must prove its claim; score computed in code. The old editor passed 2 good, 0 bad.
-- **Fast judge (owner's choice):** passes 11 good, 5 bad of 32; $0.0025 and 6,700 tokens per moment.
-- Judge that thinks (`rank.judge_thinks`): 11 good, 3 bad; $0.0095 and 13,500 tokens. Target: 13 good, at most 3 bad.
-- Waiting for the owner: 64 held-back labels (`/label`), optional reasons (`/why`).
+## Stage 3 (triage, then a judge that must prove its claim; score computed in code)
+| | Passed good | Passed bad | Target |
+| --- | --- | --- | --- |
+| Tuning set (18 good, 30 bad) | 9 | 2 | 13 good, at most 1 in 5 bad |
+| Held-back set, one run (2 good, 23 bad) | 0 | 8 | same |
+- **Labels may be unreliable:** the median gap between labels was 4 s, but previews start 20 s before the moment.
+- Tuning: about 20,000 tokens per passed clip (Stage 1: 34,000). Every rejection has a stored reason.
+- One transcription failed during the held-back run (empty-array error in Whisper); not fixed yet.
+- `rank.judge_thinks` is off (owner's choice): fewer bad picks in one trial, about 4x the cost.
+- 64 moments from 8 new channels stay unlabeled. Later: measure the owner's approvals and rejections instead.
 
 ## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0). Target: keep 17 of 18, drop 15 of 30
 | | Keeps good | Drops bad | AI calls per hour |
 | --- | --- | --- | --- |
 | Before | 3 | 20 | ? |
-| Fixes, old thresholds | 6 | 26 | 4.5 |
-| Middle thresholds | 12 | 20 | 27 |
 | **Generous (in `settings.yaml` now)** | 16 | 14 | 73 |
 
-Full eval after Stage 2: precision 2 of 2, recall 2 of 18 (11%), $0.0018 per judged candidate. The old
-editor rejected 14 of the 16 good moments it saw.
+Full eval after Stage 2: precision 2 of 2, recall 2 of 18.
 
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
 Precision 1 of 2 (50%), recall 1 of 18 (6%), $0.0018 per judged candidate. Good moments lost at: detector
 10, evidence gate 5, AI editor 2. 29 of 48 moments have no chat log. Second run identical, $0.
 Labels: 20 good, 53 bad, 5 skipped. Tests: 199 pass.
-
 ## Decisions
 - Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).
 - Moments come from peaks the live run stored and from viewer-clip bursts. Channels are never split.
@@ -31,7 +32,6 @@ Labels: 20 good, 53 bad, 5 skipped. Tests: 199 pass.
 - No verdict, no render, also for `!clip` and `replay --force`. Pillow measures text.
 
 ## Open
-- Held-back set: 2 good, 23 bad, plus 64 new unlabeled moments from 8 channels.
 - **Chat** recovered for 20 of 32 recordings with TwitchDownloaderCLI (`data/tools`, owner approved). The
   VODs of lacy, plaqueboymax, angryginge13 and wehoopinx are gone.
 - When the recorder restarts, a snapshot across the gap has its peak time shifted, live too.

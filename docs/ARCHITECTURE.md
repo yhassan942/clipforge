@@ -55,7 +55,7 @@ flowchart TB
 | ~26 | session | Takes a snapshot: 45 s before the peak to 12 s after, built from ring-buffer segments without re-encoding |
 | +5–10 | worker | Transcribes the snapshot (word timestamps); picks a word-aligned first cut; quality flags |
 | +1 | worker | Grabs 8 JPEG stills |
-| +5–15 | worker | AI editor returns JSON: verdict, score, cut, payoff, framing, packaging |
+| +5–15 | worker | AI triage, then a judge for survivors (nine frames around the payoff). Code checks the proof and the cut, and computes the score |
 | +1 | worker | Quiet intervals → edit plan; content box → layout; facecam |
 | +10–25 | worker | One ffmpeg render (NVENC), then a 720p preview |
 | ~60–90 | bot | Posted to Discord with the evidence, the summary, a preview and buttons |
