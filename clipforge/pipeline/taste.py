@@ -122,6 +122,12 @@ def about_taste(clips: list[dict]) -> list[dict]:
     return [c for c in clips if c["approval_status"] == "approved" or c.get("reject_reason") not in EDIT_REASONS]
 
 
+def why_rejected(clip: dict) -> str:
+    """The reason the owner picked, then their own words when they gave any."""
+    reason, note = clip.get("reject_reason") or "", clip.get("reject_note") or ""
+    return f'{reason}; in their words: "{note}"' if reason and note else f'"{note}"' if note else reason
+
+
 def facts_of(clip: dict) -> dict:
     """What the words tell, for free. `tags` is filled in by learn()."""
     start, end = clip["start_s"], clip["end_s"]
@@ -133,7 +139,7 @@ def facts_of(clip: dict) -> dict:
 def describe(clip: dict, facts: dict, *, blind: bool = False) -> str:
     """`blind` leaves out what the owner decided and why."""
     liked = clip["approval_status"] == "approved"
-    why = f" Owner's reason: {clip['reject_reason']}." if not blind and not liked and clip.get("reject_reason") else ""
+    why = f" Owner's reason: {why_rejected(clip)}." if not blind and not liked and why_rejected(clip) else ""
     mark = "" if blind else " APPROVED" if liked else " REJECTED"
     return (f"C{clip['id']}{mark} | {clip['streamer']} | {clip['clip_type'] or 'other'} | "
             f"streamer on camera: {facts['tags'].get('on_camera', 'unknown')} | {facts['seconds']} s | {facts['words_per_s']} words per second\n"
@@ -214,13 +220,15 @@ async def learn(cfg: Config, db: Database, *, force: bool = False) -> bool:
         yes = sum(c["approval_status"] == "approved" for c in clips)
         if min(yes, len(clips) - yes) < MIN_EACH or not cfg.env.get("DEEPSEEK_API_KEY"):
             return False
-        if not force and len(clips) - data.get("learned_from", 0) < LEARN_EVERY:
+        # What the owner took the time to write is used at once.
+        noted = [f"{c['id']}:{c['reject_note']}" for c in clips if c.get("reject_note")]
+        if not force and len(clips) - data.get("learned_from", 0) < LEARN_EVERY and set(noted) <= set(data.get("noted", [])):
             return False
         rules = await study(cfg, db, clips, data["facts"])
         if not rules["wants"] and not rules["avoids"]:
             log.warning("no rule held up against your choices; keeping the old ones")
             return False
-        data.update(rules=rules, learned_from=len(clips), learned_at=time.time())
+        data.update(rules=rules, noted=noted, learned_from=len(clips), learned_at=time.time())
         data["history"] = (data["history"] + [{"at": time.time(), "clips": len(clips), "approved": yes, **rules}])[-50:]
         save(cfg, data)
         log.info("learned from %d decisions: %s", len(clips),

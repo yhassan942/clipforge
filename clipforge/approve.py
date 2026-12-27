@@ -18,6 +18,7 @@ import discord
 from .config import Config
 from .db import Database
 from .pipeline.process import rerender
+from .pipeline.taste import EDIT_REASONS
 from .posting import NAMES
 from .render.render import LAYOUTS
 from .util.log import get_logger
@@ -156,7 +157,7 @@ class RejectView(discord.ui.View):
     def __init__(self, clip_view: ClipView):
         super().__init__(timeout=120)
         self.clip_view = clip_view
-        select = discord.ui.Select(placeholder="Pick a reason",
+        select = discord.ui.Select(placeholder="Pick a reason (next you can add your own words)",
                                    options=[discord.SelectOption(label=r) for r in REJECT_REASONS])
         select.callback = self.chosen
         self.select = select
@@ -166,7 +167,38 @@ class RejectView(discord.ui.View):
         reason = self.select.values[0]
         done = await self.clip_view.bot.supervisor.reject_clip(self.clip_view.clip_id, reason)
         await interaction.response.edit_message(
-            content=f"Rejected: {reason}" if done else "That clip was already handled.", view=None)
+            content=f"Rejected: {reason}. Want to say why in your own words? It learns from that." if done
+            else "That clip was already handled.",
+            view=NoteView(self.clip_view.bot, self.clip_view.clip_id) if done else None)
+
+
+class NoteView(discord.ui.View):
+    """After a rejection: a button to explain it. Optional, the rejection is already saved."""
+
+    def __init__(self, bot: "ApprovalBot", clip_id: int):
+        super().__init__(timeout=14 * 60)       # Discord lets a private reply be edited for 15 minutes
+        self.bot, self.clip_id = bot, clip_id
+
+    @discord.ui.button(label="Write why", style=discord.ButtonStyle.primary, emoji="✍️")
+    async def write(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(NoteModal(self.bot, self.clip_id))
+
+
+class NoteModal(discord.ui.Modal, title="Why did you reject it?"):
+    note = discord.ui.TextInput(label="In your own words", style=discord.TextStyle.paragraph, max_length=500,
+                                placeholder="For example: the joke only works if you saw the last ten minutes")
+
+    def __init__(self, bot: "ApprovalBot", clip_id: int):
+        super().__init__()
+        self.bot, self.clip_id = bot, clip_id
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        saved = self.bot.supervisor.add_note(self.clip_id, str(self.note.value))
+        reason = (self.bot.db.get("clips", self.clip_id) or {}).get("reject_reason")
+        text = "Nothing was saved." if not saved else \
+            "Saved. It is about how the clip was made, so it does not change which moments get picked." \
+            if reason in EDIT_REASONS else "Saved. The next clips are judged with this in mind."
+        await interaction.response.edit_message(content=text, view=None)
 
 
 class TitleModal(discord.ui.Modal, title="Edit title and hook"):
@@ -266,7 +298,7 @@ class ApprovalBot(discord.Client):
             await view._finish(label)
 
     async def send_bundle(self, clip: dict, bundle: dict, manual: list[dict], queued: list[dict]) -> None:
-        """DM the owner the file and caption for the platforms in `manual`, and
+        """Send the file and caption for the platforms in `manual` to the channel, and
         say where ClipForge posts it itself."""
         if not self.enabled:
             return
@@ -283,9 +315,8 @@ class ApprovalBot(discord.Client):
             else:
                 head += f"\n{name}: {p['url']}"
         head += f"\nFull quality on the PC: `{bundle['video']}`"
-        owner = self.get_user(self.owner_id) or await self.fetch_user(self.owner_id)
-        await owner.send(content=f"{head}\nCaption:\n```\n{bundle['caption'][:1700]}\n```",
-                         file=discord.File(bundle["phone_video"], filename="clip.mp4"))
+        await (await self._channel()).send(content=f"{head}\nCaption:\n```\n{bundle['caption'][:1500]}\n```",
+                                             file=discord.File(bundle["phone_video"], filename="clip.mp4"))
 
     async def notify(self, text: str) -> bool:
         """Post a message in the channel. False when it did not get through."""

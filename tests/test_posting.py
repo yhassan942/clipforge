@@ -569,3 +569,72 @@ def test_an_old_database_is_upgraded(tmp_path):
     db = Database(tmp_path / "old.db")
     row = db.get("posts", 1)
     assert row["status"] == "manual_pending" and row["told"] == 1 and row["auto"] == 0
+
+
+# The owner's own words about a rejection
+
+def test_a_written_reason_reaches_the_editor_and_the_rule_writer(sup):
+    from clipforge.pipeline.process import taste_examples
+    from clipforge.pipeline.taste import describe, facts_of
+    clip = add_clip(sup, what_happens="He opens a menu.")
+
+    async def run():
+        assert not sup.add_note(clip, "too early")          # not rejected yet
+        assert await sup.reject_clip(clip, "no payoff")
+        assert sup.add_note(clip, "you never see\nwhat he laughs at") and not sup.add_note(clip, "  ")
+        await asyncio.gather(*sup._background)
+    asyncio.run(run())
+    row = sup.db.get("clips", clip)
+    said = 'no payoff; in their words: "you never see what he laughs at"'
+    assert taste_examples(sup.db) == [f"REJECTED ({said}): He opens a menu."]
+    assert said in describe(row, facts_of(row)) and "laughs" not in describe(row, facts_of(row), blind=True)
+
+
+def test_a_written_reason_is_learned_from_at_once(sup, monkeypatch):
+    from clipforge.pipeline import taste
+    for i in range(4):
+        add_clip(sup, what_happens="x", approval_status="approved" if i < 2 else "rejected")
+    sup.cfg.env["DEEPSEEK_API_KEY"] = "test"
+    studied = []
+
+    async def study(cfg, db, clips, facts):
+        studied.append([c["reject_note"] for c in clips if c.get("reject_note")])
+        return {"wants": [{"rule": "r", "support": 2, "against": 0}], "avoids": []}
+    monkeypatch.setattr(taste, "study", study)
+
+    async def run():
+        assert await taste.learn(sup.cfg, sup.db) and not await taste.learn(sup.cfg, sup.db)
+        assert sup.add_note(4, "I have seen this joke before")
+        await asyncio.gather(*sup._background)
+        assert not await taste.learn(sup.cfg, sup.db)       # and only once
+    asyncio.run(run())
+    assert studied == [[], ["I have seen this joke before"]]
+
+
+def test_rejecting_in_discord_offers_a_text_box(sup):
+    from clipforge.approve import ApprovalBot, ClipView, NoteModal, NoteView, RejectView
+    clip = add_clip(sup)
+    shown = []
+
+    async def run():
+        bot = sup.bot = ApprovalBot(sup.cfg, sup.db, sup)
+
+        async def edit(content, view):
+            shown.append((content, view))
+
+        async def send_modal(modal):
+            shown.append(("modal", modal))
+        tap = NS(response=NS(edit_message=edit, send_modal=send_modal))
+        menu = RejectView(ClipView(bot, clip))
+        menu.select._values = ["no payoff"]
+        await menu.chosen(tap)
+        assert sup.db.get("clips", clip)["approval_status"] == "rejected"       # saved even if nothing is written
+        assert isinstance(shown[-1][1], NoteView)
+        await shown[-1][1].children[0].callback(tap)
+        modal = shown[-1][1]
+        assert isinstance(modal, NoteModal)
+        modal.note._value = "the end is cut off"
+        await modal.on_submit(tap)
+        await asyncio.gather(*sup._background)
+    asyncio.run(run())
+    assert shown[-1][0].startswith("Saved") and sup.db.get("clips", clip)["reject_note"] == "the end is cut off"

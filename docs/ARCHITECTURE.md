@@ -60,7 +60,7 @@ flowchart TB
 | +10–25 | worker | One ffmpeg render (NVENC), then a 720p preview |
 | ~60–90 | bot | Posted to Discord with the evidence, the summary, a preview and buttons |
 
-An **Approve** sends the file and caption to the owner and puts the clip in the posting queue for each connected platform. A **Reject** asks for a reason. Both are stored and shown to the editor on future decisions.
+An **Approve** sends the file and caption to the owner and puts the clip in the posting queue for each connected platform. A **Reject** asks for a reason and offers a text box for the owner's own words, which trigger a new round of learning. Both are stored and shown to the editor on future decisions.
 
 ## Signals in detail
 

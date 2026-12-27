@@ -50,6 +50,7 @@ button.ok{background:#238636} button.no{background:#8b2c2c} .flag{color:#f0b429}
 <script>
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let pendingSig='';const shown={};const REASONS=__REASONS__;
+function reject(id,reason){act(`/api/clips/${id}/reject?reason=${reason}&note=${encodeURIComponent(document.getElementById('note'+id).value)}`);}
 async function act(url){await fetch(url,{method:'POST'});tick();}
 async function tick(){
   let d; try{d=await (await fetch('/api/status')).json();}catch(e){document.getElementById('health').textContent='ClipForge is not responding';return;}
@@ -66,8 +67,8 @@ async function tick(){
     document.getElementById('pending').innerHTML=d.pending.map(c=>`<div class="card"><video controls preload="metadata" src="/preview/${c.id}?v=${c.start_s}-${c.end_s}-${c.layout}"></video>
     <p><b>${esc(c.title)}</b></p>${c.auto?'<p class="flag">Posts by itself. Your answer still counts.</p>':''}<p class="muted">${esc(c.streamer)} · score ${Math.round(c.score)} · ${Math.round(c.end_s-c.start_s)}s · ${esc(c.layout)}</p>
     ${c.flags.length?`<p class="flag">${esc(c.flags.join(', '))}</p>`:''}
-    <button class="ok" onclick="act('/api/clips/${c.id}/approve')">Approve</button><button class="no" onclick="this.nextElementSibling.hidden=false;this.hidden=true">Reject</button><div hidden><p class="muted">Why? It learns from this.</p>
-    ${REASONS.map(r=>`<button class="no" style="margin-top:4px" onclick="act('/api/clips/${c.id}/reject?reason=${encodeURIComponent(r)}')">${esc(r)}</button>`).join('')}<button style="margin-top:4px" onclick="act('/api/clips/${c.id}/reject')">no reason</button></div></div>`).join('')||'<span class="muted">Nothing waiting.</span>';}
+    <button class="ok" onclick="act('/api/clips/${c.id}/approve')">Approve</button><button class="no" onclick="this.nextElementSibling.hidden=false;this.hidden=true">Reject</button><div hidden><p class="muted">Why? It learns from this.</p><input id="note${c.id}" maxlength="500" placeholder="In your own words (optional), then pick one" style="width:100%;box-sizing:border-box;background:#14161a;color:#e6e6e6;border:1px solid #2b3038;border-radius:6px;padding:6px">
+    ${REASONS.map(r=>`<button class="no" style="margin-top:4px" onclick="reject(${c.id},'${encodeURIComponent(r)}')">${esc(r)}</button>`).join('')}<button style="margin-top:4px" onclick="reject(${c.id},'')">no reason</button></div></div>`).join('')||'<span class="muted">Nothing waiting.</span>';}
   const P=d.posting, set=(id,html)=>{if(shown[id]!==html){shown[id]=html;document.getElementById(id).innerHTML=html;}};    // only when changed: a rebuilt button loses the click
   document.getElementById('postmode').textContent=P.summary;
   set('postbtn',`<button class="${P.auto?'':'ok'}" onclick="act('/api/posting/auto?on=false')">Ask me</button><button class="${P.auto?'ok':''}" onclick="act('/api/posting/auto?on=true')">Auto-post</button><button class="${P.paused?'ok':'no'}" onclick="act('/api/posting/pause?on=${!P.paused}')">${P.paused?'Resume posting':'Pause all posting'}</button>`);
@@ -143,10 +144,10 @@ def create_app(sup: "Supervisor") -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/clips/{clip_id}/reject")
-    async def reject(clip_id: int, reason: str = "") -> dict:
+    async def reject(clip_id: int, reason: str = "", note: str = "") -> dict:
         if reason and reason not in REJECT_REASONS:
             raise HTTPException(422, "unknown reason")
-        if not await sup.reject_clip(clip_id, reason):
+        if not await sup.reject_clip(clip_id, reason, note):
             raise HTTPException(409, "clip is not pending")
         return {"ok": True}
 

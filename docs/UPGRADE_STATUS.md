@@ -4,7 +4,7 @@
 Stage 3 closed by the owner with its **target not met**. Stages 4 and 5 not started.
 
 ## Stage 6 (posting queue, YouTube, Instagram, auto-post)
-- 248 tests pass, on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
+- 251 tests pass, on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
   owner's OK. Needs: Google Cloud project, OAuth file, audit form; Instagram professional account, Page, Meta app.
 - Auto-post is off by default. Score 85 is a guess: no clip decided so far reached it. Owner's choice: private until 27
   of the last 30 at that score were approved, private again below 8 in 10. The 1 in 8 judged without taste always ask.
@@ -19,7 +19,7 @@ Stage 3 closed by the owner with its **target not met**. Stages 4 and 5 not star
 - Tuning: about 20,000 tokens per passed clip (Stage 1: 34,000). Every rejection has a stored reason.
 - `rank.judge_thinks` is off (owner's choice): fewer bad picks in one trial, about 4x the cost.
 - **Learning from taps** (`pipeline/taste.py`): owner approved 4 of the first 10 clips watched. Hiding one clip at a
-  time it keeps 3 of 4 approved, 0 of 6 rejected (built on those same 10, so optimistic). 1 in 8 moments ignores taste.
+  time it keeps 3 of 4 approved, 0 of 6 rejected (built on those same 10, so optimistic). 1 in 8 moments ignores taste. Written reject reasons (`reject_note`) go to the editor too.
 
 ## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0)
 Target: keep 17 of 18 good, drop 15 of 30 bad. Before: 3 and 20. **Now (`settings.yaml`): 16 and 14**, 73 AI calls an hour.

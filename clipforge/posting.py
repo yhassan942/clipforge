@@ -120,10 +120,10 @@ class Posting:
                           "AND status != 'cancelled')", (clip_id, p, status, now, now, clip_id, p)))
         return self.db.write(*steps) == 1
 
-    def reject(self, clip_id: int, reason: str) -> bool:
+    def reject(self, clip_id: int, reason: str, note: str = "") -> bool:
         return self.db.write(
-            ("UPDATE clips SET approval_status = 'rejected', reject_reason = ?, decided_at = ? "
-             "WHERE id = ? AND approval_status = 'pending'", (reason, time.time(), clip_id)),
+            ("UPDATE clips SET approval_status = 'rejected', reject_reason = ?, reject_note = ?, decided_at = ? "
+             "WHERE id = ? AND approval_status = 'pending'", (reason, note, time.time(), clip_id)),
             (f"UPDATE posts SET status = 'cancelled' WHERE clip_id = ? AND {DROPPABLE}", (clip_id,))) == 1
 
     def retry(self, post_id: int) -> bool:

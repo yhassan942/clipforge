@@ -24,7 +24,7 @@ from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from .quality import FLAG_PENALTY, check_quality
 from .rank import Example, NotJudged, RankContext, RankResult, example_lines, rank
-from .taste import EXPLORE, about_taste, adjustment as taste_points, load as load_taste, notes as taste_notes, tag as tag_clip
+from .taste import EXPLORE, about_taste, why_rejected, adjustment as taste_points, load as load_taste, notes as taste_notes, tag as tag_clip
 from .transcribe import Transcript, Word, transcribe
 from .window import full_thought, refine_window
 
@@ -94,11 +94,11 @@ def snap_to_words(start: float | None, end: float | None, words: list[Word], sna
 def owner_examples(db: Database) -> list[Example]:
     """Every clip the owner approved or rejected, newest first. This is how the
     editor learns the house taste: each tap becomes an example."""
-    rows = db.query("SELECT approval_status, what_happens, reject_reason, clip_type FROM clips WHERE kind = 'short' "
+    rows = db.query("SELECT approval_status, what_happens, reject_reason, reject_note, clip_type FROM clips WHERE kind = 'short' "
                     "AND approval_status IN ('approved', 'rejected') AND what_happens != '' "
                     "ORDER BY COALESCE(approved_at, 0) DESC, id DESC")
     return [Example(r["approval_status"] == "approved", r["clip_type"] or "other", r["what_happens"],
-                    "" if r["approval_status"] == "approved" else r["reject_reason"] or "not good enough")
+                    "" if r["approval_status"] == "approved" else why_rejected(r) or "not good enough")
             for r in about_taste(rows)]
 
 

@@ -73,8 +73,9 @@ class Supervisor:
         self.spawn(learn(self.cfg, self.db))
         return True
 
-    async def reject_clip(self, clip_id: int, reason: str = "") -> bool:
-        if not self.posting.reject(clip_id, reason):
+    async def reject_clip(self, clip_id: int, reason: str = "", note: str = "") -> bool:
+        """`reason` is one of REJECT_REASONS, `note` the owner's own words."""
+        if not self.posting.reject(clip_id, reason, " ".join(note.split())[:500]):
             return False
         await self.bot.mark(clip_id, f"Rejected: {reason}" if reason else "Rejected")
         for post in self.db.query("SELECT * FROM posts WHERE clip_id = ? AND status = 'posted' AND told = 1", (clip_id,)):
@@ -83,9 +84,18 @@ class Supervisor:
         self.spawn(learn(self.cfg, self.db))
         return True
 
+    def add_note(self, clip_id: int, note: str) -> bool:
+        """The owner's own words about a clip they already rejected."""
+        note = " ".join(note.split())[:500]
+        if not note or self.db.write(("UPDATE clips SET reject_note = ? WHERE id = ? AND approval_status = 'rejected'",
+                                      (note, clip_id))) != 1:
+            return False
+        self.spawn(learn(self.cfg, self.db))
+        return True
+
     async def _deliver(self, clip_id: int) -> None:
-        """After approval: build the bundle and DM the owner what is left to post
-        by hand. The uploads themselves wait in the posting queue."""
+        """After approval: build the bundle and send the owner what is left to post
+        by hand, in the Discord channel. The uploads themselves wait in the posting queue."""
         clip = self.db.get("clips", clip_id)
         if not clip or not clip.get("approved_by"):
             return
