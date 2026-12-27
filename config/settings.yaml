@@ -102,9 +102,20 @@ storage:
   min_free_gb_alert: 20          # warn when the disk gets this full
 
 approval:
-  expire_minutes: 45
+  expire_minutes: 720            # how long the Discord buttons stay open (12 hours)
 
 publish:
   youtube_auto: true             # upload approved clips once `clipforge youtube-connect` is done
-  youtube_privacy: public        # unaudited API projects are forced to private by YouTube
+  youtube_privacy: public        # for clips you approve; unaudited API projects are forced to private by YouTube
+  youtube_audited: false         # set to true once Google's audit passes: stops the "make it public" reminder
+  instagram_auto: true           # post approved clips once `clipforge instagram-connect` is done
+  spacing_minutes: 30            # between two posts on one platform
+  youtube_daily_limit: 6         # posts in any 24 hours
+  instagram_daily_limit: 6
+  max_tries: 4                   # failed tries before a post is handed back to you
+  # Auto-post mode is off until you switch it on in the dashboard or with `!autopost on`.
+  auto_min_score: 85             # only clips at or above this score post without you
+  auto_needed: 27                # auto-posts stay private until you approved this many
+  auto_window: 30                # of the last this many clips at that score
+  auto_floor: 0.8                # below this share they go private again
   dashboard_port: 8000

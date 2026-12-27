@@ -1,6 +1,13 @@
 # Upgrade status
 
-**Current stage:** Stage 3 closed by the owner with its **target not met**. Stage 4 not started.
+**Current stage:** Stage 6 (moved ahead of 4 and 5): code and tests done, **real uploads not done**.
+Stage 3 closed by the owner with its **target not met**. Stages 4 and 5 not started.
+
+## Stage 6 (posting queue, YouTube, Instagram, auto-post)
+- 247 tests pass, on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
+  owner's OK. Needs: Google Cloud project, OAuth file, audit form; Instagram professional account, Page, Meta app.
+- Auto-post is off by default. Score 85 is a guess: no clip decided so far reached it. Owner's choice: private until 27
+  of the last 30 at that score were approved, private again below 8 in 10. The 1 in 8 judged without taste always ask.
 
 ## Stage 3 (triage, then a judge that must prove its claim; score computed in code)
 | | Passed good | Passed bad | Target |
@@ -9,26 +16,19 @@
 | Held-back set, one run (2 good, 23 bad) | 0 | 8 | same |
 - **Labels may be unreliable:** the median gap between labels was 4 s, but previews start 20 s before the moment.
 - Tuning: about 20,000 tokens per passed clip (Stage 1: 34,000). Every rejection has a stored reason.
-- One transcription failed during the held-back run (a Whisper library crash); fixed since, not re-scored.
 - `rank.judge_thinks` is off (owner's choice): fewer bad picks in one trial, about 4x the cost.
 - **Learning from taps** (`pipeline/taste.py`): owner approved 4 of the first 10 clips watched. Hiding one clip at a
   time it keeps 3 of 4 approved, 0 of 6 rejected (built on those same 10, so optimistic). 1 in 8 moments ignores taste.
-- 64 moments from 8 new channels stay unlabeled.
 
-## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0). Target: keep 17 of 18, drop 15 of 30
-| | Keeps good | Drops bad | AI calls per hour |
-| --- | --- | --- | --- |
-| Before | 3 | 20 | ? |
-| **Generous (in `settings.yaml` now)** | 16 | 14 | 73 |
+## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0)
+Target: keep 17 of 18 good, drop 15 of 30 bad. Before: 3 and 20. **Now (`settings.yaml`): 16 and 14**, 73 AI calls an hour.
 
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
 Precision 1 of 2 (50%), recall 1 of 18 (6%), $0.0018 per judged candidate. Good moments lost at: detector
 10, evidence gate 5, AI editor 2. 29 of 48 moments have no chat log. Second run identical, $0.
-Labels: 20 good, 53 bad, 5 skipped. Tests: 218 pass.
+Labels: 20 good, 53 bad, 5 skipped.
 ## Decisions
 - Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).
-- Moments come from peaks the live run stored and from viewer-clip bursts. Channels are never split.
-- `eval` leaves out past approvals and rejections; some are about moments in the test set.
 - No verdict, no render, also for `!clip` and `replay --force`. Pillow measures text.
 
 ## Open

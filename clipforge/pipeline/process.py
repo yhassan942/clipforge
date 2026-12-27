@@ -187,6 +187,7 @@ class Judgment:
     info: dict
     timings: dict[str, float]
     usage: dict
+    testing: bool = False           # judged without the learned taste
 
 
 def _record_judgment(db: Database, job: MomentJob, usage: dict, j: Judgment | None) -> None:
@@ -292,7 +293,7 @@ async def judge_moment(job: MomentJob, cfg: Config, db: Database, *, taste: list
     if rejected and result.verdict.lower() != "skip":
         result.reason = f"score {score:.0f}, needs {s.rank.min_score_to_render:.0f}. {result.reason}"
     judgment = Judgment(result, score, rejected, start, end, window_reason, flags, transcript, info, timings,
-                        ctx.usage)
+                        ctx.usage, testing)
     _record_judgment(db, job, ctx.usage, judgment)
     return judgment
 
@@ -386,6 +387,7 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
         hashtags_json=result.hashtags, reason=f"{result.reason} [{window_reason}; {result.source}]",
         quality_flags_json=flags, timings_json=timings, moment_ts=job.moment_ts,
         payoff_s=payoff, edit_json=[p.to_dict() for p in plan], signals_json=job.signals,
+        no_auto="clipped by hand" if job.force else "judged without your taste" if j.testing else None,
         content_box_json=list(box), framing=f"{'full' if full_view else 'center'} ({framing_by})")
     if job.moment_id:
         db.update("moments", job.moment_id, status="rendered")
@@ -419,6 +421,13 @@ async def rerender(clip: dict, cfg: Config, db: Database, *, start: float | None
 
 
 _rerender_locks: dict[int, asyncio.Lock] = {}
+
+
+async def finish_rerender(clip_id: int) -> None:
+    """Wait for a re-render that is under way, if there is one."""
+    if lock := _rerender_locks.get(clip_id):
+        async with lock:
+            pass
 
 
 async def _rerender(clip: dict, cfg: Config, db: Database, *, start: float | None = None,

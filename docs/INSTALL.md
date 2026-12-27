@@ -5,7 +5,7 @@ This guide takes you from a fresh machine to clips arriving for review. Budget a
 1. [Requirements](#1-requirements)
 2. [Install the software](#2-install-the-software) (Windows, Linux, macOS)
 3. [GPU acceleration](#3-gpu-acceleration-nvidia) (NVIDIA, optional)
-4. [API keys](#4-api-keys): [Twitch](#twitch), [Kick](#kick), [Discord](#discord), [DeepSeek](#deepseek), [YouTube upload](#youtube-upload)
+4. [API keys](#4-api-keys): [Twitch](#twitch), [Kick](#kick), [Discord](#discord), [DeepSeek](#deepseek), [YouTube upload](#youtube-upload), [Instagram Reels](#instagram-reels)
 5. [Configure what to watch](#5-configure-what-to-watch)
 6. [First run](#6-first-run)
 7. [Run it in the background](#7-run-it-in-the-background)
@@ -123,6 +123,7 @@ Every key is optional and turns on one feature. `clipforge setup` asks for them 
 | [Discord](#discord) | Reviewing clips from your phone |
 | [DeepSeek](#deepseek) | The AI editor (verdicts, cuts, titles, hooks) |
 | [YouTube upload](#youtube-upload) | Uploading approved clips automatically |
+| [Instagram Reels](#instagram-reels) | Posting approved clips as Reels automatically |
 
 ### Twitch
 
@@ -189,7 +190,20 @@ This is optional. Note that **YouTube makes every upload from an unaudited API p
 4. Save it as `config/youtube_client_secret.json` (git ignores it).
 5. Run `clipforge youtube-connect` and allow access in the browser that opens.
 
-While the consent screen is in Testing mode, the login expires every 7 days. Publishing the consent screen removes that limit. Uploads count against the API's daily quota.
+While the consent screen is in Testing mode, the login expires every 7 days. Publishing the consent screen (**Publish app**) removes that limit; connect again afterwards. Uploads count against the API's daily quota, shown under **Quotas** in the Cloud console.
+
+To have uploads stay public, submit Google's **YouTube API Services audit** form for the project. When it passes, set `publish.youtube_audited: true` in `config/settings.yaml`.
+
+### Instagram Reels
+
+This is optional, and Reels are public as soon as they are posted.
+
+1. In the Instagram app, switch the account to a **professional** account (Creator or Business) and link it to a **Facebook Page** you manage.
+2. At https://developers.facebook.com, create an app and add the Instagram API **with Facebook Login**. Your own account needs only standard access.
+3. Open the **Graph API Explorer**, choose your app, and generate a **user access token** with `instagram_basic`, `instagram_content_publish`, `pages_show_list` and `pages_read_engagement`. Allow only the Page from step 1.
+4. Within the hour, run `clipforge instagram-connect` and paste the app ID, the app secret (**App settings > Basic**) and that token.
+
+The login is saved as `config/instagram.token.json` (git ignores it). The app secret is not kept.
 
 ### Save the keys
 

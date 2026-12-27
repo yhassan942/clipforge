@@ -60,7 +60,7 @@ flowchart TB
 | +10–25 | worker | One ffmpeg render (NVENC), then a 720p preview |
 | ~60–90 | bot | Posted to Discord with the evidence, the summary, a preview and buttons |
 
-An **Approve** sends the file and caption to the owner and queues an optional YouTube upload. A **Reject** asks for a reason. Both are stored and shown to the editor on future decisions.
+An **Approve** sends the file and caption to the owner and puts the clip in the posting queue for each connected platform. A **Reject** asks for a reason. Both are stored and shown to the editor on future decisions.
 
 ## Signals in detail
 
@@ -81,7 +81,8 @@ All state lives in one SQLite file (`data/clipforge.db`) in WAL mode, so the das
 | `sessions` | Each watched stream: platform, handle, category, buffer folder, start and end |
 | `moments` | Every detector trigger: peak time, hype, signal components, outcome (rendered, discarded, expired) |
 | `clips` | Everything about a clip: cut, layout, transcript, score, editor summary, packaging, edit plan, content box, evidence, approval state, reject reason, timings |
-| `posts` | Each publish attempt and its result |
+| `posts` | The posting queue: one row per clip and platform, with its status, tries, next try, resume state and result |
+| `switches` | Settings changed while running: post mode, posting paused, whether auto-posts may be public |
 | `events` | Warnings and errors (dropped, failed and timed-out jobs), for diagnosis |
 | `llm_usage` | Tokens and cost per day, which enforces the cost cap |
 
@@ -102,7 +103,13 @@ Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes
 | A job hangs | `asyncio.wait_for` timeout, then counted and logged |
 | Backlog | Jobs past `max_job_age_minutes` are dropped and counted; the live transcriber sheds old segments |
 | Two trims pressed quickly | A per-clip lock serializes re-renders; writes are atomic file swaps |
-| Disk fills | Size-capped cleanup and a free-space alert |
+| Disk fills | Size-capped cleanup and a free-space alert; clips still waiting to be posted are kept |
+| Restart in the middle of an upload | YouTube: the session address is saved before any video is sent, and YouTube is asked what it already has. Instagram: the container is saved, and its status is checked before publishing |
+| Upload finished, answer lost | The platform is asked before anything is sent again. If it cannot say, the post is handed to the owner, never repeated |
+| Platform login expired | All its posts are held, one Discord message says which command to run, and they continue after it |
+| Upload fails | Four tries with growing waits (6 hours after a platform limit), each reported in Discord, then handed back |
+| Double tap on Approve | The approval and its posts are one conditional database write, and a unique index allows one live post per clip and platform |
+| Discord is down | Posting goes on; messages are kept and sent when it is back |
 
 ## Design decisions and trade-offs
 
@@ -113,4 +120,5 @@ Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes
 - **The LLM edits; it never detects.** Calling a model every second on every stream is slow and expensive. Cheap statistics find candidates, the evidence gate filters them, and the model judges only the few that are left.
 - **One ffmpeg graph per clip.** Rendering the pieces separately and concatenating them would re-encode twice and drift A/V sync. One graph means one decode and one encode, with sample-accurate cuts and audio fades.
 - **Pure planners.** `plan_edit`, `content_box`, `refine_window` and the detector are pure functions over arrays and word lists. That makes the decisions unit-testable without video, and leaves ffmpeg to do only the execution.
+- **Auto-post has to earn being public.** The share of approved clips at the auto-post score decides, counted in code from the owner's own taps. It takes 27 of 30 to unlock and falls back below 8 in 10. Lowering the score starts the count over. Clips made by hand, clips with quality warnings, and the one in eight judged without the learned taste always ask.
 - **Experimental paths are labelled.** Code written from API documentation but not yet run against the live service says so in the source (`EXPERIMENTAL`), so its maturity isn't overstated.

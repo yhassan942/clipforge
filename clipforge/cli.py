@@ -231,6 +231,24 @@ def youtube_connect() -> None:
     typer.echo("YouTube connected. Approved clips will now upload.")
 
 
+@app.command("instagram-connect")
+def instagram_connect() -> None:
+    """Connect your Instagram professional account so approved clips post as Reels."""
+    from . import instagram
+    from .publish import PostError
+
+    typer.echo("docs/INSTALL.md (Instagram Reels) says where to find these three. Nothing you type is shown.")
+    app_id = typer.prompt("Meta app ID", hide_input=True)
+    secret = typer.prompt("Meta app secret", hide_input=True)
+    token = typer.prompt("User access token", hide_input=True)
+    try:
+        name = instagram.connect(app_id.strip(), secret.strip(), token.strip())
+    except PostError as exc:
+        typer.echo(f"{exc}. {exc.step}")
+        raise typer.Exit(1)
+    typer.echo(f"Instagram connected as {name}. Approved clips will now post.")
+
+
 @app.command()
 def longcut(streamer: str = typer.Argument(..., help="Streamer name, as in the watchlist.")) -> None:
     """Join a streamer's best clips from the last 24 hours into a 61 to 90 second video."""

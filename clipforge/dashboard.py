@@ -11,9 +11,10 @@ import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 from .approve import REJECT_REASONS
 from .config import ROOT
@@ -42,11 +43,13 @@ button.ok{background:#238636} button.no{background:#8b2c2c} .flag{color:#f0b429}
 <h1>ClipForge</h1><div class="muted" id="health" style="white-space:pre-line">loading…</div>
 <h2>Live</h2><table><thead><tr><th>Streamer</th><th>Platform</th><th>Viewers</th><th>Hype / threshold</th><th>Chat msgs</th><th>Buffer</th><th></th></tr></thead><tbody id="live"></tbody></table>
 <h2>Waiting for approval</h2><div class="cards" id="pending"></div>
+<h2>Posting</h2><p id="postmode" class="muted" style="font-size:14px"></p><div id="postbtn"></div>
+<table><thead><tr><th>Clip</th><th>Platform</th><th>Status</th><th></th></tr></thead><tbody id="posts"></tbody></table>
 <h2>What it has learned from you</h2><div id="taste" class="muted"></div>
 <h2>Recent</h2><table><thead><tr><th>Clip</th><th>Streamer</th><th>Score</th><th>Status</th><th>Ready after</th><th>File</th></tr></thead><tbody id="recent"></tbody></table>
 <script>
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let pendingSig='';const REASONS=__REASONS__;
+let pendingSig='';const shown={};const REASONS=__REASONS__;
 async function act(url){await fetch(url,{method:'POST'});tick();}
 async function tick(){
   let d; try{d=await (await fetch('/api/status')).json();}catch(e){document.getElementById('health').textContent='ClipForge is not responding';return;}
@@ -61,10 +64,14 @@ async function tick(){
   const sig=d.pending.map(c=>c.id+':'+c.start_s+':'+c.end_s+':'+c.layout).join(',');
   if(sig!==pendingSig){pendingSig=sig;
     document.getElementById('pending').innerHTML=d.pending.map(c=>`<div class="card"><video controls preload="metadata" src="/preview/${c.id}?v=${c.start_s}-${c.end_s}-${c.layout}"></video>
-    <p><b>${esc(c.title)}</b></p><p class="muted">${esc(c.streamer)} · score ${Math.round(c.score)} · ${Math.round(c.end_s-c.start_s)}s · ${esc(c.layout)}</p>
+    <p><b>${esc(c.title)}</b></p>${c.auto?'<p class="flag">Posts by itself. Your answer still counts.</p>':''}<p class="muted">${esc(c.streamer)} · score ${Math.round(c.score)} · ${Math.round(c.end_s-c.start_s)}s · ${esc(c.layout)}</p>
     ${c.flags.length?`<p class="flag">${esc(c.flags.join(', '))}</p>`:''}
     <button class="ok" onclick="act('/api/clips/${c.id}/approve')">Approve</button><button class="no" onclick="this.nextElementSibling.hidden=false;this.hidden=true">Reject</button><div hidden><p class="muted">Why? It learns from this.</p>
     ${REASONS.map(r=>`<button class="no" style="margin-top:4px" onclick="act('/api/clips/${c.id}/reject?reason=${encodeURIComponent(r)}')">${esc(r)}</button>`).join('')}<button style="margin-top:4px" onclick="act('/api/clips/${c.id}/reject')">no reason</button></div></div>`).join('')||'<span class="muted">Nothing waiting.</span>';}
+  const P=d.posting, set=(id,html)=>{if(shown[id]!==html){shown[id]=html;document.getElementById(id).innerHTML=html;}};    // only when changed: a rebuilt button loses the click
+  document.getElementById('postmode').textContent=P.summary;
+  set('postbtn',`<button class="${P.auto?'':'ok'}" onclick="act('/api/posting/auto?on=false')">Ask me</button><button class="${P.auto?'ok':''}" onclick="act('/api/posting/auto?on=true')">Auto-post</button><button class="${P.paused?'ok':'no'}" onclick="act('/api/posting/pause?on=${!P.paused}')">${P.paused?'Resume posting':'Pause all posting'}</button>`);
+  set('posts',P.rows.map(r=>`<tr><td>${esc(r.title)}</td><td>${esc(r.platform)}${r.auto?' <span class="muted">(auto)</span>':''}</td><td>${esc(r.note)}</td><td>${r.url?`<a style="color:#58a6ff" href="${esc(r.url)}" target="_blank" rel="noopener">open</a>`:''}${r.status==='failed'?`<button onclick="act('/api/posts/${r.id}/retry')">Try again</button>`:''}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No posts yet.</td></tr>');
   const L=d.learning, rules=(k,w)=>(L.rules[k]||[]).map(r=>`<p><b>${w}</b> ${esc(r.rule)} <span class="muted">(${r.support} clips for, ${r.against} against)</span></p>`).join('');
   document.getElementById('taste').innerHTML=`<p>You approved ${L.recent.approved} of the last ${L.recent.of} clips${L.before.of?`, and ${L.before.approved} of the ${L.before.of} before that`:''}.</p>`
     +(rules('wants','You like:')+rules('avoids','You reject:')||'<p>It needs at least 2 approved and 2 rejected clips to start.</p>');
@@ -76,6 +83,16 @@ tick();setInterval(tick,3000);
 
 def create_app(sup: "Supervisor") -> FastAPI:
     app = FastAPI(title="ClipForge", docs_url=None, redoc_url=None)
+
+    @app.middleware("http")
+    async def only_this_page(request: Request, call_next):
+        # Any website open in the browser can send a POST to this address, and a
+        # POST here can publish a clip. Browsers always name the sending site.
+        origin = request.headers.get("origin")
+        if request.method == "POST" and origin and urlparse(origin).netloc != request.headers.get("host"):
+            return PlainTextResponse("only the dashboard itself may do that", 403)
+        return await call_next(request)
+
     app.include_router(label_router(sup.db, sup.cfg))
 
     @app.get("/", response_class=HTMLResponse)
@@ -97,10 +114,13 @@ def create_app(sup: "Supervisor") -> FastAPI:
             "sessions": sessions,
             "pending": [{"id": c["id"], "title": c["title"], "streamer": c["streamer"], "score": c["score"],
                          "start_s": c["start_s"], "end_s": c["end_s"], "layout": c["layout"],
+                         "auto": bool(c.get("auto_post")),
                          "flags": c.get("quality_flags") or []} for c in pending],
             "recent": [{"id": c["id"], "title": c["title"], "streamer": c["streamer"], "score": c["score"],
                         "status": c["approval_status"], "file": c["file_path"],
                         "ready_s": (c.get("timings") or {}).get("total_since_moment")} for c in recent],
+            "posting": {"auto": sup.posting.auto, "paused": sup.posting.paused, "summary": sup.posting.summary(),
+                        "rows": sup.posting.rows()},
             "learning": progress(sup.cfg, sup.db),
             "health": {"profile": sup.cfg.settings.hardware_profile, "queue": sup.queue.qsize(),
                        "pipeline": sup.pipeline_summary(),
@@ -128,6 +148,22 @@ def create_app(sup: "Supervisor") -> FastAPI:
             raise HTTPException(422, "unknown reason")
         if not await sup.reject_clip(clip_id, reason):
             raise HTTPException(409, "clip is not pending")
+        return {"ok": True}
+
+    @app.post("/api/posting/auto")
+    async def auto_post(on: bool) -> dict:
+        sup.posting.set_auto(on)
+        return {"ok": True}
+
+    @app.post("/api/posting/pause")
+    async def pause_posting(on: bool) -> dict:
+        sup.posting.pause(on)
+        return {"ok": True}
+
+    @app.post("/api/posts/{post_id}/retry")
+    async def retry_post(post_id: int) -> dict:
+        if not sup.posting.retry(post_id):
+            raise HTTPException(409, "only a failed post can be tried again")
         return {"ok": True}
 
     @app.post("/api/sessions/{key}/clip")

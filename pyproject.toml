@@ -27,7 +27,7 @@ dependencies = [
     "yt-dlp>=2024.8.6",
     "fastapi>=0.110",
     "uvicorn>=0.29",
-    "google-api-python-client>=2.120",
+    "google-auth>=2.29",
     "google-auth-oauthlib>=1.2",
 ]
 

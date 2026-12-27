@@ -34,7 +34,8 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
 - **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
 - **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
-- **Publishes.** Approved clips come back as a ready-to-post bundle (file and caption), and can upload to YouTube automatically.
+- **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with spacing, daily limits and retries. A restart in the middle of an upload neither loses the post nor makes it twice. For TikTok, Facebook and X you get the file and caption to post by hand. Both uploaders are experimental: tested against fake platforms, not yet with real accounts.
+- **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
 
 ## How it works
 
@@ -59,7 +60,7 @@ flowchart LR
     end
     subgraph Review
         DC[Discord bot / dashboard<br/>approve · trim · re-layout]
-        PB[Publish<br/>bundle / YouTube API]
+        PB[Posting queue<br/>YouTube / Instagram / bundle]
     end
     W --> R
     R --> S --> D --> E
@@ -152,6 +153,7 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | Discord bot | Phone approvals and commands | Review in the local dashboard |
 | DeepSeek | AI editor, titles, hooks | None: moments are held and expire unrendered |
 | YouTube OAuth | Automatic Shorts upload | Post from the ready-made bundle |
+| Instagram (Meta app) | Automatic Reels | Post from the ready-made bundle |
 
 ## Usage
 
@@ -164,10 +166,11 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | `clipforge replay <file or VOD URL> --streamer NAME --category CATEGORY` | Runs the same pipeline over a recording, for testing and tuning |
 | `clipforge longcut NAME` | Joins a streamer's best clips of the last 24 hours into one 61–90 s video |
 | `clipforge youtube-connect` | One-time OAuth login for automatic YouTube upload |
+| `clipforge instagram-connect` | Connects an Instagram professional account for automatic Reels |
 
-**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Title and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`.
+**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Title and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
 
-**Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It binds to localhost only.
+**Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It also shows the posting queue, with the switch between "Ask me" and "Auto-post" and a button that pauses all posting. It binds to localhost only.
 
 ## Configuration
 
@@ -175,7 +178,7 @@ Everything is in `config/`, and every option is commented.
 
 | File | Controls |
 | --- | --- |
-| `settings.yaml` | Buffer size, detection, evidence rules, clip length, edits, render quality, AI editor (model, minimum score, cost cap), storage limits |
+| `settings.yaml` | Buffer size, detection, evidence rules, clip length, edits, render quality, AI editor (model, minimum score, cost cap), storage limits, posting (privacy, spacing, daily limits, auto-post score) |
 | `watchlist.yaml` | Priority streamers, their channels on each platform, and categories to clip them in |
 | `discovery.yaml` | Categories to search for popular live streams, minimum viewers, slots |
 | `speech_cues.yaml` | Phrases that count as the streamer reacting, or asking for a clip |
@@ -236,7 +239,9 @@ clipforge/
 ├── db.py                SQLite (WAL) storage with migrations
 ├── longcut.py           Multi-clip compilations
 ├── publish.py           Posting bundles
-└── youtube.py           YouTube Data API upload
+├── posting.py           Posting queue, auto-post mode and its safety lock
+├── youtube.py           YouTube Data API upload
+└── instagram.py         Instagram Reels publishing
 config/                  All settings, documented in place
 tests/                   pytest suite, including real ffmpeg renders on synthetic video
 docs/                    Install guide and architecture notes
@@ -249,12 +254,12 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite has about 100 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
+The suite has about 250 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
 
 ## Limitations and roadmap
 
 - Kick and YouTube live paths are experimental (see the platform table).
-- Posting to TikTok, Instagram and X is manual from the bundle. Only YouTube uploads automatically, and YouTube keeps uploads from unaudited API projects private.
+- Posting to TikTok, Facebook and X is manual from the bundle. YouTube keeps uploads from unaudited API projects private. Instagram has no private option, so auto-posts skip it until the 27 of 30 is reached.
 - Transcription and captions are English-first. Whisper supports other languages through `transcribe.language`.
 - Planned: per-streamer taste profiles, A/B titles from posting analytics, and multi-GPU job routing.
 

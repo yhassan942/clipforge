@@ -1,12 +1,14 @@
 """Manual posting bundles: the finished file and a ready-to-paste caption.
 
-Phase 1 posts nothing by itself. After approval, the clip and its caption are
-saved to data/outbox and sent to the owner in a Discord DM to post by hand.
+After approval, the clip and its caption are saved to data/outbox and sent to
+the owner in a Discord DM for the platforms ClipForge does not post to itself.
+The uploaders (youtube.py, instagram.py) share the small types at the end.
 """
 from __future__ import annotations
 
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
@@ -54,3 +56,25 @@ def make_bundle(clip: dict, cfg: Config) -> dict:
     phone = phone_sized_copy(video, folder / "video_discord.mp4")
     log.info("bundle ready: %s", folder)
     return {"folder": folder, "video": video, "phone_video": phone, "caption": caption}
+
+
+@dataclass
+class Posted:
+    """What a platform says about a finished upload."""
+    url: str
+    remote_id: str = ""
+    privacy: str = ""
+
+
+class PostError(Exception):
+    """An upload that did not work, and what the owner can do about it.
+    kind: "retry" (try again later), "wait" (a platform limit: try much later),
+    "login" (connect the account again) or "stop" (trying again will not help)."""
+
+    def __init__(self, kind: str, message: str, step: str = ""):
+        super().__init__(message[:400])
+        self.kind, self.step = kind, step
+
+
+class Halted(Exception):
+    """The owner paused posting, or cancelled this post, while it was uploading."""

@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -128,12 +129,23 @@ class StorageCfg(BaseModel):
 
 
 class ApprovalCfg(BaseModel):
-    expire_minutes: int = 45
+    expire_minutes: int = 720
 
 
 class PublishCfg(BaseModel):
     youtube_auto: bool = True          # upload approved clips when YouTube is connected
-    youtube_privacy: str = "public"
+    youtube_privacy: Literal["public", "unlisted", "private"] = "public"
+    youtube_audited: bool = False      # False: remind the owner that Google keeps uploads private
+    instagram_auto: bool = True        # post approved clips when Instagram is connected
+    spacing_minutes: float = 30        # between two posts on one platform
+    youtube_daily_limit: int = 6       # posts in any 24 hours
+    instagram_daily_limit: int = 6
+    max_tries: int = 4
+    # Auto-post mode is switched on in the dashboard or Discord, never here.
+    auto_min_score: float = 85
+    auto_window: int = 30              # auto-posts stay private until auto_needed of the
+    auto_needed: int = 27              # last auto_window clips at that score were approved,
+    auto_floor: float = 0.8            # and go private again below this share
     dashboard_port: int = 8000
 
 

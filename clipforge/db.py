@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS test_moments (
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, clip_id INTEGER, platform TEXT, status TEXT,
     url TEXT, error TEXT, created_at REAL, posted_at REAL);
+CREATE TABLE IF NOT EXISTS switches (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, component TEXT, level TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS llm_usage (
@@ -49,7 +50,7 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 
 JSON_FIELDS = {"transcript_json", "title_options_json", "hashtags_json", "quality_flags_json",
                "timings_json", "components_json", "edit_json", "signals_json", "content_box_json",
-               "evidence_json", "ratings_json"}
+               "evidence_json", "ratings_json", "state_json"}
 
 
 class Database:
@@ -65,11 +66,22 @@ class Database:
         for column, ddl in (("context_text", "TEXT"), ("kind", "TEXT DEFAULT 'short'"),
                             ("what_happens", "TEXT"), ("reject_reason", "TEXT"), ("payoff_s", "REAL"),
                             ("edit_json", "TEXT"), ("signals_json", "TEXT"), ("content_box_json", "TEXT"),
-                            ("framing", "TEXT")):
+                            ("framing", "TEXT"), ("decided_at", "REAL"), ("auto_post", "INTEGER DEFAULT 0"),
+                            ("no_auto", "TEXT")):
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE clips ADD COLUMN {column} {ddl}")
         if "what_happens" not in {r[1] for r in self.conn.execute("PRAGMA table_info(test_moments)")}:
             self.conn.execute("ALTER TABLE test_moments ADD COLUMN what_happens TEXT")
+        existing = {r[1] for r in self.conn.execute("PRAGMA table_info(posts)")}
+        for column, ddl in (("auto", "INTEGER DEFAULT 0"), ("privacy", "TEXT"), ("tries", "INTEGER DEFAULT 0"),
+                            ("next_try", "REAL"), ("state_json", "TEXT"), ("told", "INTEGER DEFAULT 1"),
+                            ("updated_at", "REAL")):
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE posts ADD COLUMN {column} {ddl}")
+        # The database itself refuses a second live post of one clip on one platform.
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_post ON posts (clip_id, platform) "
+                          "WHERE status IN ('queued', 'uploading', 'needs_login', 'posted')")
+        self.conn.commit()
         self.lock = threading.Lock()
 
     def insert(self, table: str, **fields) -> int:
@@ -93,6 +105,29 @@ class Database:
         with self.lock:
             self.conn.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values, row_id])
             self.conn.commit()
+
+    def write(self, *steps: tuple[str, tuple]) -> int:
+        """Run several statements as one: all of them happen, or none. When the
+        first one changes no row, the rest are skipped. Returns how many it changed."""
+        with self.lock:
+            try:
+                changed = self.conn.execute(*steps[0]).rowcount
+                for sql, params in steps[1:] if changed else ():
+                    self.conn.execute(sql, params)
+                self.conn.commit()
+                return changed
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    def switch(self, name: str, default: str = "") -> str:
+        """A setting changed while running, kept across restarts."""
+        rows = self.query("SELECT value FROM switches WHERE name = ?", (name,))
+        return rows[0]["value"] if rows else default
+
+    def set_switch(self, name: str, value: str) -> None:
+        self.write(("INSERT INTO switches (name, value) VALUES (?, ?) "
+                    "ON CONFLICT(name) DO UPDATE SET value = excluded.value", (name, value)))
 
     def get(self, table: str, row_id: int) -> dict | None:
         with self.lock:
