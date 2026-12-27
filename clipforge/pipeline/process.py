@@ -22,6 +22,7 @@ from ..render.edit import map_words, output_duration, pieces_from_json, plan_edi
 from ..render.render import choose_layout, render_clip
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
+from . import package
 from .quality import FLAG_PENALTY, check_quality
 from .rank import Example, NotJudged, RankContext, RankResult, example_lines, rank
 from .taste import EXPLORE, about_taste, why_rejected, adjustment as taste_points, load as load_taste, notes as taste_notes, tag as tag_clip
@@ -365,9 +366,14 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
     face = await asyncio.to_thread(detect_facecam, job.snapshot_path)
     box, full_view, framing_by = await choose_framing(job.snapshot_path, start, end, face, result)
     layout = choose_layout(face, full_view)
+    words = await package.write(
+        cfg, db, streamer=job.streamer, category=job.category, stream_title=job.stream_title, kind=result.category,
+        what_happens=result.what_happens, before=" ".join(job.context_lines),
+        said=" ".join(w.w for w in transcript.words if start - 0.1 <= w.start <= end),
+        fallback={"hook": result.hook_text, "title": result.title, "hashtags": result.hashtags})
     out_dir = cfg.path("clips", f"{_slug(job.handle)}_{int(job.moment_ts)}")
     ass = build_ass(map_words(transcript.words, plan), clip_start=0.0, clip_end=output_duration(plan),
-                    layout=layout, hook_text=result.hook_text, context_text=result.context_text,
+                    layout=layout, hook_text=words["hook"], context_text=result.context_text,
                     font=s.render.caption_font, highlight=s.render.caption_highlight,
                     censor=s.render.censor, glossary=cfg.glossary)
     rendered = await asyncio.to_thread(
@@ -381,10 +387,10 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
         handle=job.handle, category=job.category, snapshot_path=str(job.snapshot_path),
         start_s=start, end_s=end, layout=rendered.layout, file_path=str(rendered.path),
         preview_path=str(rendered.preview_path), transcript_json=transcript.to_json(),
-        score=score, clip_type=result.category, title=result.title,
-        title_options_json=result.title_options, hook_text=result.hook_text,
+        score=score, clip_type=result.category, title=words["title"], caption=words["caption"],
+        title_options_json=result.title_options, hook_text=words["hook"],
         context_text=result.context_text, what_happens=result.what_happens,
-        hashtags_json=result.hashtags, reason=f"{result.reason} [{window_reason}; {result.source}]",
+        hashtags_json=words["hashtags"], reason=f"{result.reason} [{window_reason}; {result.source}]",
         quality_flags_json=flags, timings_json=timings, moment_ts=job.moment_ts,
         payoff_s=payoff, edit_json=[p.to_dict() for p in plan], signals_json=job.signals,
         no_auto="clipped by hand" if job.force else "judged without your taste" if j.testing else None,
@@ -394,7 +400,7 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
     if job.candidate_id:
         db.update("candidates", job.candidate_id, step="rendered", clip_id=clip_id)
     log.info("clip %d ready: %s | score %.0f | %s | %.1fs after edits (%d pieces) | %.0fs after the moment",
-             clip_id, result.title, score, rendered.layout, rendered.duration, len(plan),
+             clip_id, words["title"], score, rendered.layout, rendered.duration, len(plan),
              timings["total_since_moment"])
     return db.get("clips", clip_id)
 

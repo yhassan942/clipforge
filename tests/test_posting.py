@@ -638,3 +638,24 @@ def test_rejecting_in_discord_offers_a_text_box(sup):
         await asyncio.gather(*sup._background)
     asyncio.run(run())
     assert shown[-1][0].startswith("Saved") and sup.db.get("clips", clip)["reject_note"] == "the end is cut off"
+
+
+def test_the_words_can_be_edited_in_discord(sup):
+    from clipforge.approve import ApprovalBot, ClipView, TitleModal
+    clip = add_clip(sup, caption="old", hook_text="Hook", clip_type="funny")
+    shown = []
+
+    async def run():
+        sup.bot = ApprovalBot(sup.cfg, sup.db, sup)
+
+        async def edit(embed):
+            shown.append(embed)
+        form = TitleModal(ClipView(sup.bot, clip))
+        assert form.new_caption.default == "old" and form.new_tags.default == "#a" and form.to_dict()
+        form.new_title._value, form.new_hook._value = "New title", "Hook"
+        form.new_caption._value, form.new_tags._value = "new words", "#GTA6 cops #cops"
+        await form.on_submit(NS(response=NS(edit_message=edit)))
+    asyncio.run(run())
+    row = sup.db.get("clips", clip)
+    assert (row["title"], row["caption"], row["hashtags"]) == ("New title", "new words", ["#gta6", "#cops"])
+    assert "new words" in [f.value for f in shown[0].fields]

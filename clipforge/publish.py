@@ -20,14 +20,27 @@ PLATFORMS = ["youtube", "tiktok", "instagram", "facebook", "x"]
 DISCORD_FILE_LIMIT_MB = 9.5
 
 
-def build_caption(clip: dict, cfg: Config) -> str:
-    """Title, hashtags and (when set for that streamer) a credit line."""
-    tags = " ".join(clip.get("hashtags") or [])
-    lines = [clip["title"], "", tags]
+TAG_LIMIT = {"tiktok": 5, "instagram": 5, "youtube": 12}
+
+
+def hashtags_for(clip: dict, cfg: Config, platform: str) -> list[str]:
+    """The clip's own tags and the ones for reach, within the platform's limit.
+    The clip's come first on YouTube, which shows three above the title."""
+    limit = TAG_LIMIT.get(platform, 5)
+    reach = cfg.settings.publish.reach_tags.get(platform if platform in TAG_LIMIT else "tiktok", [])
+    own = [t for t in clip.get("hashtags") or [] if t not in reach][:max(0, limit - len(reach))]
+    tags = own + reach if platform == "youtube" else reach + own
+    return list(dict.fromkeys(tags))[:limit]
+
+
+def build_caption(clip: dict, cfg: Config, platform: str = "tiktok") -> str:
+    """Caption, credit line (when set for that streamer) and hashtags. On YouTube
+    this is the description; the title is sent separately."""
+    lines = [clip.get("caption") or clip["title"]]
     for streamer in cfg.watchlist:
         if streamer.name == clip["streamer"] and streamer.credit_format:
             lines += ["", streamer.credit_format.format(name=streamer.name, handle=clip["handle"])]
-    return "\n".join(lines).strip()
+    return "\n".join(lines + ["", " ".join(hashtags_for(clip, cfg, platform))]).strip()
 
 
 def phone_sized_copy(src: Path, out: Path, limit_mb: float = DISCORD_FILE_LIMIT_MB) -> Path:
@@ -52,10 +65,13 @@ def make_bundle(clip: dict, cfg: Config) -> dict:
     video = folder / "video.mp4"
     shutil.copy2(clip["file_path"], video)
     caption = build_caption(clip, cfg)
-    (folder / "caption.txt").write_text(caption, encoding="utf-8")
+    youtube = f"{clip['title']}\n\n{build_caption(clip, cfg, 'youtube')}"
+    (folder / "caption.txt").write_text(
+        f"TIKTOK, FACEBOOK, X\n{caption}\n\nINSTAGRAM\n{build_caption(clip, cfg, 'instagram')}\n\n"
+        f"YOUTUBE (title, then description)\n{youtube}\n", encoding="utf-8")
     phone = phone_sized_copy(video, folder / "video_discord.mp4")
     log.info("bundle ready: %s", folder)
-    return {"folder": folder, "video": video, "phone_video": phone, "caption": caption}
+    return {"folder": folder, "video": video, "phone_video": phone, "caption": caption, "youtube": youtube}
 
 
 @dataclass

@@ -189,7 +189,7 @@ class Posting:
                 privacy = post["privacy"]
             self.db.update("posts", post_id, privacy=privacy, state_json=state)
             done = UPLOADERS[platform].upload(
-                clip, build_caption(clip, self.cfg), privacy=privacy, state=state,
+                clip, build_caption(clip, self.cfg, platform), privacy=privacy, state=state,
                 save=lambda s: self.db.update("posts", post_id, state_json=s),
                 check=lambda: self._check(post_id, clip["id"]))
         except Halted as exc:

@@ -32,8 +32,9 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Detects moments in real time.** Chat activity, the streamer's loudness and on-screen motion are each compared with that stream's own recent baseline, then combined into one "hype" score per second.
 - **Requires evidence before clipping.** A spike is only a candidate. A clip goes ahead only when independent signals agree: viewers clipping it themselves, the streamer saying "clip that" or reacting out loud, chat actually laughing, a voice spike, a sharp change on screen.
 - **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
+- **Writes the post.** A separate AI call writes the hook, title and a caption in one of five styles, plus hashtags on the clip's topic. Code rejects made-up numbers and names, banned phrases and half sentences, then adds reach tags such as `#fyp` within each platform's limit (5 on TikTok and Instagram, up to 12 on YouTube). All of it can be edited in Discord.
 - **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
-- **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, which you can explain in your own words, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
+- **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Edit words and Reject buttons. Rejections carry a reason, which you can explain in your own words, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
 - **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with retries and no posting limit of its own (YouTube and Instagram have theirs; posts over it wait). A restart in the middle of an upload neither loses the post nor makes it twice. For TikTok, Facebook and X you get the file and caption to post by hand. Both uploaders are experimental: tested against fake platforms, not yet with real accounts.
 - **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
 
@@ -168,7 +169,7 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | `clipforge youtube-connect` | One-time OAuth login for automatic YouTube upload |
 | `clipforge instagram-connect` | Connects an Instagram professional account for automatic Reels |
 
-**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Title and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
+**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Edit words (title, hook, caption, hashtags) and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
 
 **Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It also shows the posting queue, with the switch between "Ask me" and "Auto-post" and a button that pauses all posting. It binds to localhost only.
 
@@ -226,6 +227,7 @@ clipforge/
 │   ├── process.py       Moment → finished clip, end to end
 │   ├── transcribe.py    faster-whisper with GPU priority and CPU fallback
 │   ├── rank.py          Multimodal AI editor, JSON validation, no verdict without frames
+│   ├── package.py       Hook, title, caption and hashtags, checked in code
 │   ├── window.py        Word-aligned cut selection
 │   └── quality.py       Frozen/black screen and silence checks
 ├── render/

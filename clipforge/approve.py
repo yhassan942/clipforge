@@ -17,6 +17,7 @@ import discord
 
 from .config import Config
 from .db import Database
+from .pipeline.package import tag
 from .pipeline.process import rerender
 from .pipeline.taste import EDIT_REASONS
 from .posting import NAMES
@@ -54,7 +55,9 @@ def clip_embed(clip: dict) -> discord.Embed:
     if clip.get("signals"):
         embed.add_field(name="Why it was picked", value="\n".join(clip["signals"])[:1000], inline=False)
     embed.add_field(name="Hook", value=clip.get("hook_text") or "-", inline=False)
-    embed.add_field(name="Hashtags", value=" ".join(clip.get("hashtags") or []) or "-", inline=False)
+    if clip.get("caption"):
+        embed.add_field(name="Caption", value=clip["caption"][:1000], inline=False)
+    embed.add_field(name="Hashtags (plus #fyp and the like when posted)", value=" ".join(clip.get("hashtags") or []) or "-", inline=False)
     if flags:
         embed.add_field(name="Quality notes", value=", ".join(flags), inline=False)
     embed.set_footer(text=f"clip {clip['id']} · {clip.get('reason') or ''}"[:2000])
@@ -143,7 +146,7 @@ class ClipView(discord.ui.View):
         # which is how it learns what this channel does not want.
         await interaction.response.send_message("Why reject it?", view=RejectView(self), ephemeral=True)
 
-    @discord.ui.button(label="Title", custom_id="clip:title", style=discord.ButtonStyle.secondary, emoji="✏️", row=1)
+    @discord.ui.button(label="Edit words", custom_id="clip:title", style=discord.ButtonStyle.secondary, emoji="✏️", row=1)
     async def edit_title(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(TitleModal(self))
 
@@ -201,8 +204,8 @@ class NoteModal(discord.ui.Modal, title="Why did you reject it?"):
         await interaction.response.edit_message(content=text, view=None)
 
 
-class TitleModal(discord.ui.Modal, title="Edit title and hook"):
-    """A pop-up form to change the title and the on-screen hook. Changing the
+class TitleModal(discord.ui.Modal, title="Edit the words"):
+    """A pop-up form to change the title, on-screen hook, caption and hashtags. Changing the
     hook re-renders the clip, since the hook is burned into the video."""
 
     def __init__(self, view: ClipView):
@@ -214,6 +217,12 @@ class TitleModal(discord.ui.Modal, title="Edit title and hook"):
                                              default=clip.get("hook_text") or "", max_length=60)
         self.add_item(self.new_title)
         self.add_item(self.new_hook)
+        self.new_caption = discord.ui.TextInput(label="Caption", required=False, max_length=400,
+                                                style=discord.TextStyle.paragraph, default=(clip.get("caption") or "")[:400])
+        self.new_tags = discord.ui.TextInput(label="Hashtags (#fyp and the like are added)", required=False,
+                                             max_length=200, default=" ".join(clip.get("hashtags") or [])[:200])
+        self.add_item(self.new_caption)
+        self.add_item(self.new_tags)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         clip = self.view.bot.db.get("clips", self.view.clip_id)
@@ -222,6 +231,9 @@ class TitleModal(discord.ui.Modal, title="Edit title and hook"):
         if clip["approval_status"] != "pending":
             await interaction.response.send_message("That clip was already handled.", ephemeral=True)
             return
+        tags = [t for t in map(tag, str(self.new_tags.value).split()) if t]
+        self.view.bot.db.update("clips", clip["id"], caption=str(self.new_caption.value).strip(),
+                                hashtags_json=list(dict.fromkeys(tags)))
         if hook != (clip.get("hook_text") or "") and clip.get("kind") != "longcut":
             await self.view._rerender(interaction, hook_text=hook, title=title)
             return
@@ -317,6 +329,8 @@ class ApprovalBot(discord.Client):
         head += f"\nFull quality on the PC: `{bundle['video']}`"
         await (await self._channel()).send(content=f"{head}\nCaption:\n```\n{bundle['caption'][:1500]}\n```",
                                              file=discord.File(bundle["phone_video"], filename="clip.mp4"))
+        if any(p["platform"] == "youtube" for p in manual):
+            await (await self._channel()).send(f"For YouTube, the title and then the description:\n```\n{bundle['youtube'][:1800]}\n```")
 
     async def notify(self, text: str) -> bool:
         """Post a message in the channel. False when it did not get through."""

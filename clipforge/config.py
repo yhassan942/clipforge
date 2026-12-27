@@ -138,6 +138,11 @@ class PublishCfg(BaseModel):
     youtube_audited: bool = False      # False: remind the owner that Google keeps uploads private
     instagram_auto: bool = True        # post approved clips when Instagram is connected
     max_tries: int = 4
+    # Hashtags for reach. TikTok and Instagram allow 5 in all, so these share them
+    # with the streamer's tag and what the clip is about.
+    reach_tags: dict[str, list[str]] = {
+        "tiktok": ["#fyp", "#viral"], "instagram": ["#explorepage", "#viral"],
+        "youtube": ["#shorts", "#fyp", "#viral", "#foryou", "#trending", "#streamer"]}
     # Auto-post mode is switched on in the dashboard or Discord, never here.
     auto_min_score: float = 85
     auto_window: int = 30              # auto-posts stay private until auto_needed of the

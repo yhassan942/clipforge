@@ -109,6 +109,10 @@ publish:
   youtube_privacy: public        # for clips you approve; unaudited API projects are forced to private by YouTube
   youtube_audited: false         # set to true once Google's audit passes: stops the "make it public" reminder
   instagram_auto: true           # post approved clips once `clipforge instagram-connect` is done
+  reach_tags:                    # added to each clip's own hashtags; TikTok and Instagram allow 5 in all
+    tiktok: ["#fyp", "#viral"]
+    instagram: ["#explorepage", "#viral"]
+    youtube: ["#shorts", "#fyp", "#viral", "#foryou", "#trending", "#streamer"]
   max_tries: 4                   # failed tries before a post is handed back to you
   # Auto-post mode is off until you switch it on in the dashboard or with `!autopost on`.
   auto_min_score: 85             # only clips at or above this score post without you

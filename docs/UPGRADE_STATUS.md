@@ -1,10 +1,10 @@
 # Upgrade status
 
 **Current stage:** Stage 6 (moved ahead of 4 and 5): code and tests done, **real uploads not done**.
-Stage 3 closed by the owner with its **target not met**. Stages 4 and 5 not started.
+Stage 3 closed by the owner with its **target not met**. Stage 4 not started. Stage 5: hook, title, caption and hashtags done (`pipeline/package.py`); on-screen captions not.
 
 ## Stage 6 (posting queue, YouTube, Instagram, auto-post)
-- 251 tests pass, on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
+- 266 tests pass, on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
   owner's OK. Needs: Google Cloud project, OAuth file, audit form; Instagram professional account, Page, Meta app.
 - Auto-post is off by default. Score 85 is a guess: no clip decided so far reached it. Owner's choice: private until 27
   of the last 30 at that score were approved, private again below 8 in 10. The 1 in 8 judged without taste always ask.
