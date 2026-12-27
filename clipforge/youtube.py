@@ -97,7 +97,7 @@ def _error(reply: httpx.Response) -> PostError:
         return PostError("login", "the YouTube login has expired", LOGIN_STEP)
     if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
         return PostError("wait", f"YouTube's upload limit is used up ({reason})",
-                         "Nothing to do now. Lower `publish.youtube_daily_limit` if this keeps happening.")
+                         "Nothing, waiting posts are kept and go out by themselves")
     if reply.status_code in (408, 429) or reply.status_code >= 500 or "rateLimit" in reason:
         return PostError("retry", text)
     if reason == "youtubeSignupRequired":

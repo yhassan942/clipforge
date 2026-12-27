@@ -107,7 +107,8 @@ Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes
 | Restart in the middle of an upload | YouTube: the session address is saved before any video is sent, and YouTube is asked what it already has. Instagram: the container is saved, and its status is checked before publishing |
 | Upload finished, answer lost | The platform is asked before anything is sent again. If it cannot say, the post is handed to the owner, never repeated |
 | Platform login expired | All its posts are held, one Discord message says which command to run, and they continue after it |
-| Upload fails | Four tries with growing waits (6 hours after a platform limit), each reported in Discord, then handed back |
+| Upload fails | Four tries with growing waits, each reported in Discord, then handed back |
+| A platform's own daily limit is reached | All its posts wait 6 hours and try again, without using up a try |
 | Double tap on Approve | The approval and its posts are one conditional database write, and a unique index allows one live post per clip and platform |
 | Discord is down | Posting goes on; messages are kept and sent when it is back |
 

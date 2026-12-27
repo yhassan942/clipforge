@@ -137,9 +137,6 @@ class PublishCfg(BaseModel):
     youtube_privacy: Literal["public", "unlisted", "private"] = "public"
     youtube_audited: bool = False      # False: remind the owner that Google keeps uploads private
     instagram_auto: bool = True        # post approved clips when Instagram is connected
-    spacing_minutes: float = 30        # between two posts on one platform
-    youtube_daily_limit: int = 6       # posts in any 24 hours
-    instagram_daily_limit: int = 6
     max_tries: int = 4
     # Auto-post mode is switched on in the dashboard or Discord, never here.
     auto_min_score: float = 85

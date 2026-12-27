@@ -136,7 +136,6 @@ def judged(sup, yes, no, score=90):
 def due(sup):
     """Forget waiting times, as if they had passed."""
     sup.db.write(("UPDATE posts SET next_try = 0", ()))
-    sup.db.write(("UPDATE posts SET posted_at = posted_at - 7200 WHERE posted_at IS NOT NULL", ()))
 
 
 def post(sup, platform="youtube"):
@@ -309,17 +308,26 @@ def test_missing_file_is_reported(sup, yt):
     assert "video file is gone" in news(sup) and yt.calls == 0
 
 
-def test_spacing_and_daily_limit(sup, yt):
-    sup.cfg.settings.publish.youtube_daily_limit = 2
+def test_there_is_no_limit_of_our_own(sup, yt):
+    for _ in range(12):
+        sup.posting.approve(add_clip(sup), "me")
+    while sup.posting.run_one("youtube"):
+        pass
+    assert len(yt.videos) == 12
+
+
+def test_a_platform_limit_holds_every_post_and_loses_none(sup, yt):
     for _ in range(3):
         sup.posting.approve(add_clip(sup), "me")
-    assert sup.posting.run_one("youtube") and not sup.posting.run_one("youtube")       # 30 minutes apart
+    for _ in range(6):                          # longer than the number of tries a broken upload gets
+        due(sup)
+        yt.script = [httpx.Response(403, json={"error": {"message": "no", "errors": [{"reason": "quotaExceeded"}]}})]
+        assert sup.posting.run_one("youtube") and not sup.posting.run_one("youtube")
+        assert news(sup).count("limit is used up") == 1
     due(sup)
-    assert sup.posting.run_one("youtube")
-    due(sup)
-    assert not sup.posting.run_one("youtube")                                          # two a day
-    sup.db.write(("UPDATE posts SET posted_at = posted_at - 86400 WHERE status = 'posted'", ()))
-    assert sup.posting.run_one("youtube") and len(yt.videos) == 3
+    while sup.posting.run_one("youtube"):
+        pass
+    assert len(yt.videos) == 3
 
 
 def test_pause_stops_even_a_running_upload_and_survives_a_restart(sup, yt):

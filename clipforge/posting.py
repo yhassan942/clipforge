@@ -143,21 +143,6 @@ class Posting:
         self.db.write(("UPDATE posts SET status = 'queued', next_try = ? WHERE platform = ? AND status = 'uploading'",
                        (time.time(), platform)))
 
-    def ready_at(self, platform: str) -> float:
-        """When spacing and the daily limit allow the next post."""
-        p, now = self.cfg.settings.publish, time.time()
-        done = [r["posted_at"] for r in self.db.query(
-            "SELECT posted_at FROM posts WHERE platform = ? AND status = 'posted' AND posted_at > ? "
-            "ORDER BY posted_at DESC", (platform, now - 86400))]
-        last = self.db.query("SELECT MAX(posted_at) AS t FROM posts WHERE platform = ? AND status = 'posted'",
-                             (platform,))[0]["t"] or 0
-        ready, limit = last + p.spacing_minutes * 60, getattr(p, f"{platform}_daily_limit")
-        if limit <= 0:
-            return float("inf")
-        if len(done) >= limit:
-            ready = max(ready, done[limit - 1] + 86400)
-        return ready
-
     def _next(self, platform: str) -> dict | None:
         now, module = time.time(), UPLOADERS[platform]
         if self.paused or self.stopping.is_set() or not module.is_connected():
@@ -165,8 +150,6 @@ class Posting:
         # Connected again since the login failed: those posts can go on.
         self.db.write(("UPDATE posts SET status = 'queued', next_try = ? WHERE platform = ? AND status = 'needs_login' "
                        "AND updated_at < ?", (now, platform, module.TOKEN.stat().st_mtime)))
-        if self.ready_at(platform) > now:
-            return None
         rows = self.db.query("SELECT * FROM posts WHERE platform = ? AND status = 'queued' AND COALESCE(next_try, 0) <= ? "
                              "ORDER BY COALESCE(state_json, '{}') = '{}', auto, id LIMIT 1", (platform, now))
         if not rows or self.db.write(("UPDATE posts SET status = 'uploading', updated_at = ? "
@@ -229,16 +212,20 @@ class Posting:
         fields: dict = {"error": f"{' '.join(str(exc).split())}\n{exc.step}", "tries": tries, "told": 0}
         if exc.kind == "login":
             fields.update(status="needs_login", tries=post["tries"] or 0)
+        elif exc.kind == "wait":        # not this clip's fault, so it does not use up a try
+            fields.update(status="queued", tries=post["tries"] or 0, next_try=time.time() + LIMIT_WAIT_S)
         elif exc.kind == "stop" or tries >= self.cfg.settings.publish.max_tries:
             fields.update(status="failed")
         else:
-            wait = LIMIT_WAIT_S if exc.kind == "wait" else RETRY_S[min(tries, len(RETRY_S)) - 1]
-            fields.update(status="queued", next_try=time.time() + wait)
+            fields.update(status="queued", next_try=time.time() + RETRY_S[min(tries, len(RETRY_S)) - 1])
         log.warning("post %d (%s) failed, now %s: %s", post["id"], post["platform"], fields["status"], exc)
         self._set(post["id"], **fields)
         if exc.kind == "login":         # the others would fail the same way: hold them, and say it once
             self.db.write(("UPDATE posts SET status = 'needs_login', updated_at = ? WHERE platform = ? "
                            "AND status = 'queued'", (time.time(), post["platform"])))
+        elif exc.kind == "wait":
+            self.db.write(("UPDATE posts SET next_try = ? WHERE platform = ? AND status = 'queued'",
+                           (fields["next_try"], post["platform"])))
 
     # Telling the owner
 
@@ -272,7 +259,8 @@ class Posting:
                     f"To try again: `!posts retry {r['id']}`. The file is at `{r['file_path']}`.")
         if r["status"] == "queued":
             when = time.strftime("%H:%M", time.localtime(r["next_try"] or time.time()))
-            return (f"{name} did not take {what} (try {r['tries']}): {why}.\nNext step: "
+            count = f" (try {r['tries']})" if r["tries"] else ""
+            return (f"{name} did not take {what}{count}: {why}.\nNext step: "
                     f"{step or 'nothing, it tries again by itself'} (about {when}).")
         return f"{name}, {what}: {why}."
 
@@ -292,10 +280,8 @@ class Posting:
             note = {"uploading": "uploading now", "needs_login": "needs you to log in again"}.get(r["status"])
             if r["status"] == "queued":
                 at = r["next_try"] or 0
-                at = max(at, self.ready_at(r["platform"]))
                 note = "waiting, posting is paused" if self.paused else \
-                       "waiting, its daily limit is 0" if at == float("inf") else \
-                       "next up" if at <= time.time() else f"waits until {time.strftime('%a %H:%M', time.localtime(at))} at least"
+                       "next up" if at <= time.time() else f"waits until {time.strftime('%a %H:%M', time.localtime(at))}"
             elif r["status"] == "posted":
                 note = f"posted{' as ' + r['privacy'] if r['privacy'] else ''}"
             elif r["status"] == "failed":

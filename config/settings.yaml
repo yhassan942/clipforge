@@ -109,9 +109,6 @@ publish:
   youtube_privacy: public        # for clips you approve; unaudited API projects are forced to private by YouTube
   youtube_audited: false         # set to true once Google's audit passes: stops the "make it public" reminder
   instagram_auto: true           # post approved clips once `clipforge instagram-connect` is done
-  spacing_minutes: 30            # between two posts on one platform
-  youtube_daily_limit: 6         # posts in any 24 hours
-  instagram_daily_limit: 6
   max_tries: 4                   # failed tries before a post is handed back to you
   # Auto-post mode is off until you switch it on in the dashboard or with `!autopost on`.
   auto_min_score: 85             # only clips at or above this score post without you

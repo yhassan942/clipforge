@@ -79,7 +79,7 @@ def _json(reply: httpx.Response) -> dict:
         raise PostError("login", "the Instagram login has expired", LOGIN_STEP)
     if code in (4, 9, 17, 32, 613) or sub == 2207042:
         raise PostError("wait", "Instagram's posting limit is used up",
-                        "Nothing to do now. Lower `publish.instagram_daily_limit` if this keeps happening.")
+                        "Nothing, waiting posts are kept and go out by themselves")
     if code in (10, 200):
         raise PostError("stop", text, "Connect again and allow every permission in the login window.")
     if err.get("is_transient") or debug.get("retriable") or code in (1, 2) or reply.status_code >= 500 \

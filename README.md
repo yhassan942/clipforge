@@ -34,7 +34,7 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
 - **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
 - **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
-- **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with spacing, daily limits and retries. A restart in the middle of an upload neither loses the post nor makes it twice. For TikTok, Facebook and X you get the file and caption to post by hand. Both uploaders are experimental: tested against fake platforms, not yet with real accounts.
+- **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with retries and no posting limit of its own (YouTube and Instagram have theirs; posts over it wait). A restart in the middle of an upload neither loses the post nor makes it twice. For TikTok, Facebook and X you get the file and caption to post by hand. Both uploaders are experimental: tested against fake platforms, not yet with real accounts.
 - **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
 
 ## How it works
@@ -178,7 +178,7 @@ Everything is in `config/`, and every option is commented.
 
 | File | Controls |
 | --- | --- |
-| `settings.yaml` | Buffer size, detection, evidence rules, clip length, edits, render quality, AI editor (model, minimum score, cost cap), storage limits, posting (privacy, spacing, daily limits, auto-post score) |
+| `settings.yaml` | Buffer size, detection, evidence rules, clip length, edits, render quality, AI editor (model, minimum score, cost cap), storage limits, posting (privacy, retries, auto-post score) |
 | `watchlist.yaml` | Priority streamers, their channels on each platform, and categories to clip them in |
 | `discovery.yaml` | Categories to search for popular live streams, minimum viewers, slots |
 | `speech_cues.yaml` | Phrases that count as the streamer reacting, or asking for a clip |
