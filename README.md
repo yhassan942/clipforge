@@ -35,8 +35,8 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Writes the post.** A separate AI call writes the hook, title and a caption in one of five styles, plus hashtags on the clip's topic. Code rejects made-up numbers and names, banned phrases and half sentences, then adds reach tags such as `#fyp` within each platform's limit (5 on TikTok and Instagram, up to 12 on YouTube). All of it can be edited in Discord.
 - **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff when that spoils nothing, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
 - **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Edit words and Reject buttons. Rejections carry a reason, which you can explain in your own words, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
-- **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with retries and no posting limit of its own (YouTube and Instagram have theirs; posts over it wait). A restart in the middle of an upload neither loses the post nor makes it twice. For TikTok, Facebook and X you get the file and caption to post by hand. Both uploaders are experimental: tested against fake platforms, not yet with real accounts.
-- **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
+- **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with retries and no posting limit of its own (YouTube and Instagram have theirs; posts over it wait). A restart in the middle of an upload neither loses the post nor makes it twice, and a post whose answer got lost is marked "unconfirmed" and is never sent again without you. For TikTok, Facebook and X you get the file and caption to post by hand. YouTube is tested with real private uploads, including one killed twice on the way. Instagram is experimental: tested against a fake platform, not yet with a real account.
+- **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. At most 6 a day go out per platform, an hour apart (`publish.auto_per_day`, `publish.auto_gap_minutes`). They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
 
 ## How it works
 
@@ -163,17 +163,21 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | Command | What it does |
 | --- | --- |
 | `clipforge setup` | Saves API keys to `.env` (and installs ffmpeg with winget on Windows) |
-| `clipforge doctor` | Checks dependencies, GPU encode/decode, keys and disk space |
+| `clipforge doctor` | Checks dependencies, GPU, disk space, whether each account really works, and which posts wait for you |
 | `clipforge start` | Watches, detects, clips and posts for review until Ctrl+C |
 | `clipforge watchlist verify` | Checks every handle in the watchlist against the live platforms |
 | `clipforge replay <file or VOD URL> --streamer NAME --category CATEGORY` | Runs the same pipeline over a recording, for testing and tuning |
+| `clipforge replay <VOD URL> --from 1:02:00 --to 1:10:00` | The same, downloading only that part |
+| `clipforge replay <VOD URL> --popular 5` | Only the moments viewers replayed (YouTube) or clipped (Twitch) most. The AI editor still judges each one |
+| `clipforge stats` | How often you approve clips, by score, kind, signals and streamer, with how sure each number is |
+| `clipforge label`, `clipforge eval` | Label moments, then measure precision, recall and cost. `eval --split mine` replays the clips you decided |
 | `clipforge longcut NAME` | Joins a streamer's best clips of the last 24 hours into one 61–90 s video |
 | `clipforge youtube-connect` | One-time OAuth login for automatic YouTube upload |
 | `clipforge instagram-connect` | Connects an Instagram professional account for automatic Reels |
 
-**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Edit words (title, hook, caption, hashtags) and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
+**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Edit words (title, hook, caption, hashtags) and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post, `!posts confirm <number>` or `!posts repost <number>` for one that may be online), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
 
-**Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It also shows the posting queue, with the switch between "Ask me" and "Auto-post" and a button that pauses all posting. It binds to localhost only.
+**Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It also shows the posting queue, with the switch between "Ask me" and "Auto-post" and a button that pauses all posting. Posts that need you come first. A quality section shows the numbers of `clipforge stats`. It binds to localhost only.
 
 ## Configuration
 
@@ -246,7 +250,10 @@ clipforge/
 ├── db.py                SQLite (WAL) storage with migrations
 ├── longcut.py           Multi-clip compilations
 ├── publish.py           Posting bundles
-├── posting.py           Posting queue, auto-post mode and its safety lock
+├── posting.py           Posting queue, auto-post mode, its limits and its safety lock
+├── stats.py             Clip quality from your decisions (`clipforge stats`, dashboard)
+├── health.py            Do the accounts work, and what waits for you (`clipforge doctor`)
+├── popular.py           Parts of a VOD, and the moments its viewers liked
 ├── youtube.py           YouTube Data API upload
 └── instagram.py         Instagram Reels publishing
 config/                  All settings, documented in place
@@ -261,13 +268,15 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite has about 250 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
+The suite has 620 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
 
 ## Limitations and roadmap
 
 - Kick and YouTube live paths are experimental (see the platform table).
 - Posting to TikTok, Facebook and X is manual from the bundle. YouTube uploads use `publish.youtube_privacy` (private as shipped). Instagram has no private option, so auto-posts skip it until the 27 of 30 is reached.
 - Transcription and captions are English-first. Whisper supports other languages through `transcribe.language`.
+- The AI's score does not predict the owner's taste yet: 57% where a coin gives 50%, on 21 decisions. Auto-post is therefore off.
+- When two people sit far apart, the whole screen shows. Cropping to the speaker was tried on real footage and was not reliable (docs/AUDIT.md).
 - Planned: per-streamer taste profiles, A/B titles from posting analytics, and multi-GPU job routing.
 
 Clips are made from other creators' streams. Follow each platform's terms and the creators' wishes when you post.

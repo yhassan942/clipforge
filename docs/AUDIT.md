@@ -76,7 +76,20 @@ create the Instagram account, Page and Meta app; label moments; approve and reje
 | Download only part of a VOD | yt-dlp `download_ranges` | `cli.py` | Adopt | Minutes instead of hours for one moment | S |
 | Most replayed parts of a video | yt-dlp `heatmap` | `popular.py` | Adopt | Finds moments in old videos. Views are not your taste, so kept apart | M |
 | Most viewed Twitch clips in a VOD | Twitch API, yt-dlp | `popular.py` | Adopt | Same | S |
-| Recover missed footage with `live_from_start` | yt-dlp | - | Test, then decide | On Twitch it only works when the channel saves VODs | S |
+| Recover missed footage with `live_from_start` | yt-dlp | - | Skip for now | Tested on 4 live channels: worked on the 3 that save VODs. `replay --from --to` on the VOD does the same job later, without taking a live slot | S |
 | TextTiling on long talk | ClipsAI | - | Skip | Finds topics, not payoffs. Needs a new model beside Whisper on 8 GB | L |
-| Crop to whoever is speaking | ClipsAI `resizer.py:822` | `render/` | Prototype | Two people far apart now get the whole screen, which is safe but small | M |
+| Crop to whoever is speaking | ClipsAI `resizer.py:822` | `render/` | Tried, not adopted | See below | M |
 | Install ClipsAI | ClipsAI | - | Skip | Unmaintained; torch, pyannote, mediapipe and facenet | - |
+
+## Cropping to the speaker: the test
+
+Idea: the speaker is the face whose mouth moves most beyond the head's own movement. Tried with the YuNet detector already in the
+project, at 10 frames a second, on every saved moment with a full-screen camera and two or more people: 6 of 142 moments.
+
+- In 2 of the 6, no face was found often enough to follow.
+- In one, a face in a drawing was followed as a person. In another, a man with a covered mouth "spoke" for 2 of 10 windows.
+- In one, the woman is visibly singing, and the silent man beside her won 5 of 10 windows. That footage has no sound to check against.
+- Mouth movement rose with the voice in one clip only (correlation 0.43 and 0.23; the others -0.08 to 0.24).
+
+A wrong crop hides the person who is talking; the whole screen never does. With 4 in 100 moments affected, it is not worth a
+heavier speaker model on 8 GB next to Whisper.

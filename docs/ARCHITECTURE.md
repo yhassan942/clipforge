@@ -38,7 +38,7 @@ flowchart TB
 
 - **The supervisor** starts and stops sessions as streams go live or offline. Each session is a set of tasks, and one failing never touches the others.
 - **Recording** happens in child processes (`streamlink` piped into ffmpeg), so a stuck stream can be killed and restarted without touching Python state.
-- **The job queue** is ordered by watchlist priority, then hype. `K` workers (sized to the GPU's NVENC sessions) pull from it. Each job has a timeout, and a job older than its age limit is dropped and counted.
+- **The job queue** is ordered by watchlist priority, then hype. `K` workers (sized to the GPU's NVENC sessions) pull from it. Each job has a timeout, and a job older than its age limit is dropped and counted. A waiting job is also saved in its `candidates` row, so after a restart it goes on if it is under `pipeline.resume_minutes` old.
 - **The GPU** is guarded by a semaphore sized from the hardware profile. Clip transcriptions mark themselves as waiting before they acquire it. The live transcriber holds back while any are waiting, so live listening can never delay a clip.
 - **Logging** goes through a `QueueHandler`, with a listener thread doing the writes. On Windows, selecting text in the console blocks writes to it; without the queue, that blocked the whole event loop for minutes.
 
@@ -82,10 +82,13 @@ All state lives in one SQLite file (`data/clipforge.db`) in WAL mode, so the das
 | `sessions` | Each watched stream: platform, handle, category, buffer folder, start and end |
 | `moments` | Every detector trigger: peak time, hype, signal components, outcome (rendered, discarded, expired) |
 | `clips` | Everything about a clip: cut, layout, transcript, score, editor summary, packaging, edit plan, content box, evidence, approval state, reject reason, timings |
+| `candidates` | Every possible moment, kept or not: signals, evidence, the step that dropped it, the AI's score, and the job itself while it waits |
 | `posts` | The posting queue: one row per clip and platform, with its status, tries, next try, resume state and result |
 | `switches` | Settings changed while running: post mode, posting paused, whether auto-posts may be public |
 | `events` | Warnings and errors (dropped, failed and timed-out jobs), for diagnosis |
 | `llm_usage` | Tokens and cost per day, which enforces the cost cap |
+
+A post is `queued`, `uploading`, `processing` (sent, the platform is still checking it), `posted`, `failed` (certainly not online), `unconfirmed` (may be online), `needs_login` or `cancelled`. Only `failed` can be tried again with one tap; `unconfirmed` first asks whether the owner looked.
 
 Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes ended-session buffers after 2 hours, snapshots after 24 hours and clips after 14 days. If the data folder is still over `storage.max_total_gb`, it deletes the oldest snapshots and clips until it is under 90% of the cap.
 
@@ -106,7 +109,9 @@ Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes
 | Two trims pressed quickly | A per-clip lock serializes re-renders; writes are atomic file swaps |
 | Disk fills | Size-capped cleanup and a free-space alert; clips still waiting to be posted are kept |
 | Restart in the middle of an upload | YouTube: the session address is saved before any video is sent, and YouTube is asked what it already has. Instagram: the container is saved, and its status is checked before publishing |
-| Upload finished, answer lost | The platform is asked before anything is sent again. If it cannot say, the post is handed to the owner, never repeated |
+| Upload finished, answer lost | The platform is asked before anything is sent again. If it cannot say, the post becomes `unconfirmed` and only the owner may send it again |
+| The platform refuses a video after the upload | YouTube is asked once a minute for up to 2 hours, read-only. Needs the read permission |
+| The app stops while moments wait | They are saved with their footage and go on after the restart; too old ones are marked `lost`, so the loss is counted |
 | Platform login expired | All its posts are held, one Discord message says which command to run, and they continue after it |
 | Upload fails | Four tries with growing waits, each reported in Discord, then handed back |
 | A platform's own daily limit is reached | All its posts wait 6 hours and try again, without using up a try |
@@ -122,5 +127,7 @@ Clip files live under `data/clips/<handle>_<timestamp>/`. A cleanup loop deletes
 - **The LLM edits; it never detects.** Calling a model every second on every stream is slow and expensive. Cheap statistics find candidates, the evidence gate filters them, and the model judges only the few that are left.
 - **One ffmpeg graph per clip.** Rendering the pieces separately and concatenating them would re-encode twice and drift A/V sync. One graph means one decode and one encode, with sample-accurate cuts and audio fades.
 - **Pure planners.** `plan_edit`, `content_box`, `refine_window` and the detector are pure functions over arrays and word lists. That makes the decisions unit-testable without video, and leaves ffmpeg to do only the execution.
+- **Unconfirmed is not failed.** Retrying is safe only when nothing can be online. So every uploader saves a mark before its last step, and a lost answer after that mark is looked up, never repeated. The cost is that the owner sometimes has to look.
+- **Small numbers are shown as ranges.** `stats.py` gives every share its 95% range (Wilson) and marks groups under 10 decisions as too few to compare. With 21 decisions almost every range includes 50%, which is why no threshold was tuned.
 - **Auto-post has to earn being public.** The share of approved clips at the auto-post score decides, counted in code from the owner's own taps. It takes 27 of 30 to unlock and falls back below 8 in 10. Lowering the score starts the count over. Clips made by hand, clips with quality warnings, and the one in eight judged without the learned taste always ask.
 - **Experimental paths are labelled.** Code written from API documentation but not yet run against the live service says so in the source (`EXPERIMENTAL`), so its maturity isn't overstated.

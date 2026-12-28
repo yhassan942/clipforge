@@ -1,13 +1,13 @@
 # Upgrade status
 
-**Current stage:** Stage 5 done, samples approved by the owner on 2026-12-27. Stage 6: one real private YouTube upload done;
-**Instagram not connected yet**. Stage 3 closed by the owner with its **target not met**.
+**Current stage:** upgrade brief of 2026-12-27 built, see [CHANGES.md](CHANGES.md). 620 tests pass. **Instagram not connected yet**,
+YouTube needs a new login for its status check. Stage 3 closed by the owner with its **target not met**.
 ## Stage 5 (captions, fillers, posts; `clipforge samples`, repeat runs $0)
-- Owner would post 10 of 10 samples: 7 at first, the other 3 after fixes built on those same samples. 679 tests pass.
+- Owner would post 10 of 10 samples: 7 at first, the other 3 after fixes built on those same samples.
 - Names come only from config, stream title and category (`names.py`). Words under 0.15 confidence are not captioned: a
   second listen agreed with 7 of 53. Captions under 0.5 s: 183 of 896 before, 21 of 756 now.
 - Fillers are cut only where the sound dips 10 dB: 3 of 7 found in 26 videos. Whisper leaves most "um"s out.
-- A words check that still fails is flagged in Discord and blocks auto-post. Not run on a live stream yet (nor is Stage 4).
+- A words check that still fails is flagged in Discord and blocks auto-post. Run live on 2026-12-27, posting off.
 ## Stage 4 (phone framing, `clipforge framing`, repeat runs $0)
 - 10 of 10 real moments pass the automatic checks. Webcam on top: 0 of 5 before, 5 of 5 now. Unsure means the whole screen.
 - One AI note per passed clip (`pipeline/look.py`, about $0.0004) places the crop; the judge is unchanged.
@@ -32,9 +32,8 @@ Target: keep 17 of 18 good, drop 15 of 30 bad. Before: 3 and 20. **Now (`setting
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
 Precision 1 of 2, recall 1 of 18, $0.0018 per judged candidate. Good moments lost at: detector 10, gate 5, editor 2.
 ## Decisions
-- Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).
-- No verdict, no render, also for `!clip` and `replay --force`. Pillow measures text.
+- Nov 16 footage, log and database: copy in `data/archive/2026-11-16` (24.5 GB). No verdict, no render, also for `!clip`.
 ## Open
 - **Chat** recovered for 20 of 32 recordings (TwitchDownloaderCLI). Lacy, plaqueboymax, angryginge13, wehoopinx: VODs gone.
-- When the recorder restarts, a snapshot across the gap has its peak time shifted, live too. Held moments are lost.
+- When the recorder restarts, a snapshot across the gap has its peak time shifted, live too.
 - Owner's earlier edits (Just Chatting) are in `git stash` on `phase-1`.

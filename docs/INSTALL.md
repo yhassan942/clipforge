@@ -188,9 +188,9 @@ This is optional. Uploads are **private** as shipped, so you can check the first
 2. Under **OAuth consent screen**, choose **External** and add your own Google account as a **test user**.
 3. Under **Credentials**, create an **OAuth client ID** of type **Desktop app** and download the JSON.
 4. Save it as `config/youtube_client_secret.json` (git ignores it).
-5. Run `clipforge youtube-connect` and allow access in the browser that opens.
+5. Run `clipforge youtube-connect` and allow access in the browser that opens. It asks to upload, and to read, which is how ClipForge sees whether YouTube accepted a video. Without the read permission uploads still work, but a refused video is not noticed.
 
-While the consent screen is in Testing mode, the login expires every 7 days. Publishing the consent screen (**Publish app**) removes that limit; connect again afterwards. Uploads count against the API's daily quota, shown under **Quotas** in the Cloud console.
+While the consent screen is in Testing mode, the login expires every 7 days; `clipforge doctor` warns two days ahead. Publishing the consent screen (**Publish app**) removes that limit; connect again afterwards. A project may upload 100 videos a day.
 
 You only need Google's audit form to go above the default daily quota.
 
@@ -261,7 +261,7 @@ clipforge replay https://www.twitch.tv/videos/<vod-id> --streamer "Name" --categ
 clipforge replay path/to/recording.mp4 --streamer "Name"
 ```
 
-`replay` runs the same detector and pipeline over a recording.
+`replay` runs the same detector and pipeline over a recording. Add `--from 1:02:00 --to 1:10:00` to download only that part, or `--popular 5` for only the moments its viewers liked most.
 
 **What to watch while it runs:**
 - **`!status`** in Discord, or the dashboard, shows each stream's hype against its threshold, chat volume, viewer clips, whether live listening is on, and a pipeline line (candidates, no evidence, editor skipped, rendered, dropped, failed, timed out).
@@ -312,6 +312,8 @@ loginctl enable-linger $USER    # keep running after you log out
 | `listening off` | Whisper is on the CPU (see section 3), so live listening turned itself off. |
 | Wrong crop on a screen share | Press **Layout** on the clip. `FACECAM_FIT` shows the whole screen under the facecam. |
 | Captions in the wrong font | Install the font set in `render.caption_font`, or change it. |
+| A post is "unconfirmed" | The upload was sent but the answer got lost. Look at the account, then press **It is up** or **Not there, post again** in the dashboard. |
+| Nothing uploads | Run `clipforge doctor`: it tries each login. |
 | Discord buttons do nothing | `DISCORD_OWNER_USER_ID` must be your user ID, and Message Content Intent must be on. |
 | A Kick or YouTube stream is not detected | These paths are experimental. Run `clipforge watchlist verify` and open an issue with the output. |
 
