@@ -60,6 +60,14 @@ def connect(app_id: str, app_secret: str, user_token: str, http: httpx.Client | 
     return account.get("username", "")
 
 
+def whoami(http: httpx.Client | None = None) -> str:
+    """The connected account's name. Raises PostError when the login no longer works."""
+    saved = json.loads(TOKEN.read_text(encoding="utf-8"))
+    reply = (http or httpx.Client(timeout=10)).get(f"{GRAPH}/{saved['id']}", params={"fields": "username"},
+                                                    headers={"Authorization": f"Bearer {saved['token']}"})
+    return _json(reply).get("username", "")
+
+
 def build_caption(caption: str) -> str:
     """Instagram takes 2,200 characters."""
     return caption[:2200]

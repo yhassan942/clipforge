@@ -38,6 +38,9 @@ def _ok(flag: bool, required: bool = True) -> str:
 
 def run_checks() -> bool:
     """Print a line per requirement. Returns True when the must-haves pass."""
+    from . import health
+    from .db import Database
+
     cfg = get_config()
     env = cfg.env
     must: list[bool] = []
@@ -89,6 +92,13 @@ def run_checks() -> bool:
     free_gb = shutil.disk_usage(ROOT).free / 1e9
     line(free_gb > cfg.settings.storage.min_free_gb_alert, f"disk space: {free_gb:.0f} GB free",
          "free up space or lower storage.min_free_gb_alert", required=False)
+    typer.echo("\nAccounts (each asked once, read-only)")
+    for ok, text, fix in health.accounts(cfg):
+        line(ok, text, fix, required=False)
+    if (path := cfg.path("clipforge.db")).exists():
+        typer.echo("\nWaiting for you")
+        for ok, text, fix in health.work(Database(path)):
+            line(ok, text, fix, required=False)
     return all(must)
 
 
@@ -96,7 +106,7 @@ def run_checks() -> bool:
 def doctor() -> None:
     """Check that everything ClipForge needs is installed and configured."""
     ok = run_checks()
-    typer.echo("\nAll required checks passed. 'skip' lines are optional features." if ok
+    typer.echo("\nAll required checks passed. 'skip' lines are optional features, or things to look at." if ok
                else "\nFix the FAIL lines above, then run this again.")
     raise typer.Exit(0 if ok else 1)
 

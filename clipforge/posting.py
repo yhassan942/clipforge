@@ -354,12 +354,14 @@ class Posting:
     # Looking at it
 
     def rows(self) -> list[dict]:
-        """Open posts first, then the latest finished ones."""
+        """What needs the owner first, then other open posts, then the latest finished ones."""
         out = []
         for r in self.db.query(
                 "SELECT p.*, c.title FROM posts p JOIN clips c ON c.id = p.clip_id "
                 f"WHERE p.status IN {WAITING} OR p.status IN ('posted', 'failed') "
-                f"ORDER BY p.status IN {WAITING} DESC, COALESCE(p.updated_at, p.created_at) DESC LIMIT 15"):
+                f"ORDER BY p.status IN ('unconfirmed', 'needs_login') DESC, "
+                f"p.status = 'failed' AND COALESCE(p.updated_at, p.created_at) > {time.time() - 7 * DAY_S:.0f} DESC, "
+                f"p.status IN {WAITING} DESC, COALESCE(p.updated_at, p.created_at) DESC LIMIT 15"):
             note = {"uploading": "uploading now", "needs_login": "needs you to log in again",
                     "processing": "uploaded, the platform is processing it",
                     "unconfirmed": "may be online: check the account, then answer"}.get(r["status"])

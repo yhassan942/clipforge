@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
+from . import stats
 from .approve import REJECT_REASONS
 from .config import ROOT
 from .label import label_router
@@ -45,6 +46,7 @@ button.ok{background:#238636} button.no{background:#8b2c2c} .flag{color:#f0b429}
 <h2>Waiting for approval</h2><div class="cards" id="pending"></div>
 <h2>Posting</h2><p id="postmode" class="muted" style="font-size:14px"></p><div id="postbtn"></div>
 <table><thead><tr><th>Clip</th><th>Platform</th><th>Status</th><th></th></tr></thead><tbody id="posts"></tbody></table>
+<h2>Clip quality</h2><div id="quality" class="muted">loading…</div>
 <h2>What it has learned from you</h2><div id="taste" class="muted"></div>
 <h2>Recent</h2><table><thead><tr><th>Clip</th><th>Streamer</th><th>Score</th><th>Status</th><th>Ready after</th><th>File</th></tr></thead><tbody id="recent"></tbody></table>
 <script>
@@ -78,7 +80,20 @@ async function tick(){
     +(rules('wants','You like:')+rules('avoids','You reject:')||'<p>It needs at least 2 approved and 2 rejected clips to start.</p>');
   document.getElementById('recent').innerHTML=d.recent.map(c=>`<tr><td>${esc(c.title)}</td><td>${esc(c.streamer)}</td><td>${Math.round(c.score)}</td><td>${esc(c.status)}</td><td>${c.ready_s??'-'}s</td><td class="muted">${esc(c.file)}</td></tr>`).join('');
 }
-tick();setInterval(tick,3000);
+const pct=x=>Math.round(x*100)+'%';
+async function quality(){
+  let q; try{q=await (await fetch('/api/quality')).json();}catch(e){return;}
+  const group=(name,rows)=>rows.length?`<h3 style="font-size:14px;margin:14px 0 4px">${name}</h3><table><tbody>`+rows.map(g=>`<tr><td style="width:220px">${esc(g.name)}</td><td style="width:90px">${g.approved} of ${g.of}</td>
+    <td style="width:170px"><div class="bar" title="really between ${pct(g.low)} and ${pct(g.high)}"><i style="left:${g.low*100}%;width:${(g.high-g.low)*100}%;opacity:.35"></i><b style="left:${g.approved/g.of*100}%"></b></div></td>
+    <td class="muted">really between ${pct(g.low)} and ${pct(g.high)}${g.of<q.enough?', too few to compare':''}</td></tr>`).join('')+'</tbody></table>':'';
+  const total=q.steps.reduce((n,s)=>n+s.n,0);
+  document.getElementById('quality').innerHTML=`<p>You approved ${q.approved} of ${q.of} clips you judged.${q.ranking===null?'':` An approved clip scored above a rejected one ${pct(q.ranking)} of the time (50% is a coin flip).`}</p>`
+    +`<p>${q.auto.score===null?'Auto-post: no score can be recommended yet, there are too few decisions.':`Auto-post: a score of ${q.auto.score} looks safe (${q.auto.approved} of ${q.auto.of} approved).`}</p>`
+    +group('By score',q.by_score)+group('By kind',q.by_kind)+group('By signals',q.by_signals)+group('By streamer',q.by_streamer)
+    +(q.reasons.length?`<p>Why you rejected: ${q.reasons.map(r=>`${esc(r[0])} ${r[1]}`).join(', ')}</p>`:'')
+    +(total?`<h3 style="font-size:14px;margin:14px 0 4px">What happened to ${total} moments in the last ${q.days} days</h3><table><tbody>`+q.steps.map(s=>`<tr><td style="width:220px">${esc(s.name)}</td><td style="width:90px">${s.n}</td><td><div class="bar"><i style="width:${s.n/total*100}%"></i></div></td></tr>`).join('')+'</tbody></table>':'');
+}
+tick();setInterval(tick,3000);quality();setInterval(quality,60000);
 </script></body></html>"""
 
 
@@ -129,6 +144,12 @@ def create_app(sup: "Supervisor") -> FastAPI:
                        "llm_cost": f"{sup.db.llm_cost_today():.3f}",
                        "paused": bool(sup.sessions) and all(s.detector.paused for s in sup.sessions.values())},
         }
+
+    @app.get("/api/quality")
+    def quality_numbers() -> dict:
+        q = stats.quality(sup.db)
+        steps = [{"name": stats.STEPS.get(s, s), "n": n} for s, n in sorted(q["steps"].items(), key=lambda i: -i[1])]
+        return {**q, "steps": steps, "enough": stats.ENOUGH}
 
     @app.get("/preview/{clip_id}")
     def preview(clip_id: int) -> FileResponse:

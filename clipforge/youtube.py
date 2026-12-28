@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -50,6 +51,15 @@ def can_check() -> bool:
     return READ_SCOPE in (scopes.split() if isinstance(scopes, str) else scopes)
 
 
+def login_days() -> float | None:
+    """Days since the owner logged in, when known."""
+    try:
+        at = json.loads(TOKEN.read_text(encoding="utf-8")).get("connected_at")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return (time.time() - at) / 86400 if at else None
+
+
 def connect() -> None:
     """One-time browser login. Saves a refresh token next to the config."""
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -57,7 +67,8 @@ def connect() -> None:
     if not SECRETS.exists():
         raise FileNotFoundError(f"Put your OAuth client file at {SECRETS} (docs/INSTALL.md, YouTube upload).")
     flow = InstalledAppFlow.from_client_secrets_file(str(SECRETS), SCOPES)
-    save_token(TOKEN, flow.run_local_server(port=0).to_json())
+    token = json.loads(flow.run_local_server(port=0).to_json())
+    save_token(TOKEN, json.dumps({**token, "connected_at": time.time()}))
 
 
 def save_token(path: Path, text: str) -> None:
@@ -77,7 +88,8 @@ def _access_token() -> str:
         creds = Credentials.from_authorized_user_file(str(TOKEN))
         if not creds.valid:
             creds.refresh(Request())
-            save_token(TOKEN, creds.to_json())
+            old = json.loads(TOKEN.read_text(encoding="utf-8"))
+            save_token(TOKEN, json.dumps({**old, **json.loads(creds.to_json())}))       # keeps the login date
         return creds.token
     except TransportError as exc:
         raise PostError("retry", "could not reach Google to log in") from exc
