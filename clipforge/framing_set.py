@@ -3,6 +3,9 @@ live clips and checked automatically (`clipforge framing`).
 
 The list is `data/testset/framing.json`. Speech and AI replies are cached, so a
 second run is free. Nothing is saved to the clip list or sent anywhere.
+
+`clipforge samples` does the same for `data/testset/samples.json`, and also
+writes the post for each clip, to be read before posting anything.
 """
 from __future__ import annotations
 
@@ -12,7 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import Config
-from .pipeline import look, process
+from .names import fix_names, known_names
+from .pipeline import look, package, process
 from .pipeline.transcribe import Word
 from .render.compose import compose
 from .testset import home
@@ -21,8 +25,8 @@ from .util import ffmpeg as ff
 SHEET_W = 270
 
 
-def load(cfg: Config) -> list[dict]:
-    return json.loads((home(cfg) / "framing.json").read_text(encoding="utf-8"))
+def load(cfg: Config, which: str = "framing") -> list[dict]:
+    return json.loads((home(cfg) / f"{which}.json").read_text(encoding="utf-8"))
 
 
 def heard(cfg: Config, item: dict, video: Path) -> list[Word]:
@@ -59,18 +63,40 @@ def sheet(rows: list[dict], out: Path) -> Path:
     return out
 
 
-async def run(cfg: Config, db, only: list[str] | None = None) -> dict:
-    items = [i for i in load(cfg) if not only or i["name"] in only]
-    folder = cfg.path("stage4", "after")
+def post_text(rows: list[dict], out: Path) -> Path:
+    """The words that go with each clip, one block per clip."""
+    blocks = []
+    for n, r in enumerate(rows, 1):
+        p = r["post"]
+        blocks.append("\n".join([f"## {n}. {r['name']}", f"Video: {r['file']}", f"Hook: {p['hook'] or '-'}", f"YouTube title: {p['title']}",
+                                 f"Instagram: {p['caption'] or '-'}", f"TikTok: {p['tiktok'] or '-'}", f"Hashtags: {' '.join(p['hashtags'])}",
+                                 f"Flags: {', '.join(p['flags'] + r['problems']) or 'none'}"]))
+    out.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+    return out
+
+
+async def run(cfg: Config, db, only: list[str] | None = None, which: str = "framing", out: str = "stage4") -> dict:
+    items = [i for i in load(cfg, which) if not only or i["name"] in only]
+    folder = cfg.path(out, "after")
     usage = {"input": 0, "output": 0, "cost": 0.0, "cached": 0, "calls": 0}
     words = {i["name"]: await asyncio.to_thread(heard, cfg, i, Path(i["video"])) for i in items}    # one at a time: the GPU
 
+    posts: dict[str, dict] = {}
+
     async def prepare(i: dict) -> tuple:
-        video, spoken = Path(i["video"]), words[i["name"]]
+        who = dict(streamer=i.get("streamer", ""), stream_title=i.get("stream_title", ""), category=i.get("category", ""))
+        video, spoken = Path(i["video"]), fix_names(words[i["name"]], known_names(cfg, **who))
         said = " ".join(w.w for w in spoken if i["start"] - 0.1 <= w.start <= i["end"])
         note = await look.look(cfg, db, video=video, start=i["start"], end=i["end"], payoff=i["payoff"],
                                what_happens=i["what_happens"], said=said, work=folder / i["name"],
                                cache_dir=home(cfg) / "cache" / "llm", usage=usage)
+        if which == "samples":
+            posts[i["name"]] = await package.write(
+                cfg, db, **who, kind=i.get("kind", "other"), what_happens=i["what_happens"], said=said,
+                before=" ".join(w.w for w in spoken if w.end < i["start"]),
+                fallback={"hook": i.get("hook", ""), "title": i.get("title", ""), "hashtags": []},
+                cache_dir=home(cfg) / "package_cache")
+            i = {**i, "hook": posts[i["name"]]["hook"]}
         return i, video, spoken, note, await process.build_edit(video, i["start"], i["end"], spoken, i["payoff"], cfg, note)
 
     ready = await asyncio.gather(*map(prepare, items))
@@ -82,11 +108,14 @@ async def run(cfg: Config, db, only: list[str] | None = None) -> dict:
         return {"name": i["name"], "layout": made.rendered.layout, "why": made.framing.why, "by": made.framing.by,
                 "note": note, "problems": made.problems, "first_try": made.first_try, "crop_x": made.framing.crop_x,
                 "file": str(made.rendered.path), "zooms": [round(p.zoom, 2) for p in made.plan],
-                "longest_still_s": round(max(p.length for p in made.plan), 1), "cold": made.plan[0].source == "cold"}
+                "longest_still_s": round(max(p.length for p in made.plan), 1), "cold": made.plan[0].source == "cold",
+                "post": posts.get(i["name"])}
 
     with ThreadPoolExecutor(4) as pool:   # two GPU encoders and a little CPU work at once
         rows = list(await asyncio.gather(*(asyncio.get_running_loop().run_in_executor(pool, one, j) for j in ready)))
-    page = sheet(rows, cfg.path("stage4", "") / "sheet.jpg")
+    page = sheet(rows, cfg.path(out, "") / "sheet.jpg")
     result = {"rows": rows, "usage": usage, "sheet": str(page)}
+    if posts:
+        result["posts"] = str(post_text(rows, page.parent / "posts.txt"))
     (page.parent / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     return result

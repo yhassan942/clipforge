@@ -15,8 +15,9 @@ from pathlib import Path
 
 from ..config import Config
 from ..db import Database
+from ..names import fix_names, known_names
 from ..render.compose import compose
-from ..render.edit import pieces_from_json, plan_edit
+from ..render.edit import pieces_from_json, plan_edit, wasted_words
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from . import look, package
@@ -143,7 +144,11 @@ async def build_edit(snapshot: Path, start: float, end: float, words: list[Word]
     if e.jump_cuts:
         rel = await asyncio.to_thread(ff.quiet_intervals, snapshot, start=start, duration=end - start)
         quiet = [(start + a, start + b) for a, b in rel]
-    return plan_edit(start, end, words, quiet, payoff, jump_cuts=e.jump_cuts, cold_open=e.cold_open and good_cold_open(note),
+    dips: list[tuple[float, float]] = []
+    if e.cut_fillers and wasted_words([w for w in words if start < w.end and w.start < end]):
+        rel = await asyncio.to_thread(ff.sound_dips, snapshot, start=start, duration=end - start, below_db=e.dip_db)
+        dips = [(start + a, start + b) for a, b in rel]
+    return plan_edit(start, end, words, quiet, payoff, dips=dips, jump_cuts=e.jump_cuts, cold_open=e.cold_open and good_cold_open(note),
                      zoom=e.zoom_on_payoff, min_pause=e.min_pause_s, max_removed_share=e.max_removed_share,
                      min_len=cfg.settings.clip.min_len_s)
 
@@ -355,6 +360,9 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
     transcript, info, timings, flags = j.transcript, j.info, j.timings, j.flags
     t = time.time()
     out_dir = cfg.path("clips", f"{_slug(job.handle)}_{int(job.moment_ts)}")
+    # Corrected once, here: the posts, the captions and any later re-render use the same words.
+    transcript = Transcript(fix_names(transcript.words, known_names(
+        cfg, streamer=job.streamer, stream_title=job.stream_title, category=job.category)), transcript.language)
     said = " ".join(w.w for w in transcript.words if start - 0.1 <= w.start <= end)
     note = await look.look(cfg, db, video=job.snapshot_path, start=start, end=end, payoff=payoff,
                            what_happens=result.what_happens, said=said, work=out_dir)
@@ -369,7 +377,7 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
         hook=words["hook"], context=result.context_text, note=note, editor=_editor_framing(result),
         seed=f"{job.handle}{int(job.moment_ts)}", info=info)
     rendered, plan, framing = made.rendered, made.plan, made.framing
-    flags = flags + made.problems
+    flags = flags + made.problems + words["flags"]
     timings["render"] = round(time.time() - t, 2)
     timings["total_since_moment"] = round(time.time() - job.moment_ts, 1)
 
@@ -379,6 +387,7 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
         start_s=start, end_s=end, layout=rendered.layout, file_path=str(rendered.path),
         preview_path=str(rendered.preview_path), transcript_json=transcript.to_json(),
         score=score, clip_type=result.category, title=words["title"], caption=words["caption"],
+        tiktok_caption=words["tiktok"],
         title_options_json=result.title_options, hook_text=words["hook"],
         context_text=result.context_text, what_happens=result.what_happens,
         hashtags_json=words["hashtags"], reason=f"{result.reason} [{window_reason}; {result.source}]",
@@ -436,7 +445,7 @@ async def _rerender(clip: dict, cfg: Config, db: Database, *, start: float | Non
     snapshot_dur = info["duration"]
     start = max(0.0, clip["start_s"] if start is None else start)
     end = min(snapshot_dur, clip["end_s"] if end is None else end)
-    words = [Word(w["w"], w["start"], w["end"]) for w in (clip.get("transcript") or [])]
+    words = [Word(w["w"], w["start"], w["end"], w.get("prob", 1.0)) for w in (clip.get("transcript") or [])]
     hook = clip["hook_text"] if hook_text is None else hook_text
     before = clip.get("look") or {}
     note = before.get("note")

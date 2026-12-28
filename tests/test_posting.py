@@ -641,8 +641,9 @@ def test_rejecting_in_discord_offers_a_text_box(sup):
 
 
 def test_the_words_can_be_edited_in_discord(sup):
-    from clipforge.approve import ApprovalBot, ClipView, TitleModal
-    clip = add_clip(sup, caption="old", hook_text="Hook", clip_type="funny")
+    from clipforge.approve import ApprovalBot, ClipView, TitleModal, clip_embed
+    clip = add_clip(sup, caption="old", hook_text="Hook", clip_type="funny",
+                    tiktok_caption="old tt", quality_flags_json=["static", "words: hook needs 3 to 7 words"])
     shown = []
 
     async def run():
@@ -652,10 +653,16 @@ def test_the_words_can_be_edited_in_discord(sup):
             shown.append(embed)
         form = TitleModal(ClipView(sup.bot, clip))
         assert form.new_caption.default == "old" and form.new_tags.default == "#a" and form.to_dict()
+        assert form.new_tiktok.default == "old tt"
+        before = {f.name: f.value for f in clip_embed(sup.db.get("clips", clip)).fields}
+        assert before["TikTok caption"] == "old tt" and before["⚠️ Check the words"] == "hook needs 3 to 7 words"
+        assert before["Quality notes"] == "static"
+        form.new_tiktok._value = "new tt"
         form.new_title._value, form.new_hook._value = "New title", "Hook"
         form.new_caption._value, form.new_tags._value = "new words", "#GTA6 cops #cops"
         await form.on_submit(NS(response=NS(edit_message=edit)))
     asyncio.run(run())
     row = sup.db.get("clips", clip)
     assert (row["title"], row["caption"], row["hashtags"]) == ("New title", "new words", ["#gta6", "#cops"])
+    assert row["tiktok_caption"] == "new tt" and row["quality_flags"] == ["static"]      # the owner has read the words
     assert "new words" in [f.value for f in shown[0].fields]

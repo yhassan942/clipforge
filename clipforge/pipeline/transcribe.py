@@ -39,7 +39,8 @@ class Transcript:
         return " ".join(w.w for w in self.words)
 
     def to_json(self) -> list[dict]:
-        return [{"w": w.w, "start": round(w.start, 3), "end": round(w.end, 3)} for w in self.words]
+        return [{"w": w.w, "start": round(w.start, 3), "end": round(w.end, 3), "prob": round(w.prob, 3)}
+                for w in self.words]
 
 
 _model = None

@@ -135,7 +135,8 @@ def _once(snapshot: Path, start: float, end: float, words: list[Word], plan: lis
     length = output_duration(plan)
     ass = build_ass(map_words(words, plan), clip_start=0.0, clip_end=length, layout=layout, hook_text=hook,
                     context_text=context, font=s.render.caption_font, highlight=s.render.caption_highlight,
-                    censor=s.render.censor, glossary=cfg.glossary, place=place)
+                    censor=s.render.censor, glossary=cfg.glossary, place=place,
+                    min_prob=s.render.min_word_prob)
     closest = max(p.zoom for p in plan)
     if need:
         x = still_x * 1080 + (need[0] - still_x * 1080) * closest

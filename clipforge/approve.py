@@ -17,7 +17,7 @@ import discord
 
 from .config import Config
 from .db import Database
-from .pipeline.package import tag
+from .pipeline.package import FLAG, tag
 from .pipeline.process import rerender
 from .pipeline.taste import EDIT_REASONS
 from .posting import NAMES
@@ -56,10 +56,14 @@ def clip_embed(clip: dict) -> discord.Embed:
         embed.add_field(name="Why it was picked", value="\n".join(clip["signals"])[:1000], inline=False)
     embed.add_field(name="Hook", value=clip.get("hook_text") or "-", inline=False)
     if clip.get("caption"):
-        embed.add_field(name="Caption", value=clip["caption"][:1000], inline=False)
+        embed.add_field(name="Instagram caption" if clip.get("tiktok_caption") else "Caption", value=clip["caption"][:1000], inline=False)
+    if clip.get("tiktok_caption"):
+        embed.add_field(name="TikTok caption", value=clip["tiktok_caption"][:1000], inline=False)
     embed.add_field(name="Hashtags (plus #fyp and the like when posted)", value=" ".join(clip.get("hashtags") or []) or "-", inline=False)
-    if flags:
-        embed.add_field(name="Quality notes", value=", ".join(flags), inline=False)
+    if wording := [f.removeprefix(FLAG) for f in flags if f.startswith(FLAG)]:
+        embed.add_field(name="⚠️ Check the words", value="\n".join(wording)[:1000], inline=False)
+    if others := [f for f in flags if not f.startswith(FLAG)]:
+        embed.add_field(name="Quality notes", value=", ".join(others), inline=False)
     embed.set_footer(text=f"clip {clip['id']} · {clip.get('reason') or ''}"[:2000])
     return embed
 
@@ -217,11 +221,14 @@ class TitleModal(discord.ui.Modal, title="Edit the words"):
                                              default=clip.get("hook_text") or "", max_length=60)
         self.add_item(self.new_title)
         self.add_item(self.new_hook)
-        self.new_caption = discord.ui.TextInput(label="Caption", required=False, max_length=400,
+        self.new_caption = discord.ui.TextInput(label="Caption (Instagram, YouTube)", required=False, max_length=400,
                                                 style=discord.TextStyle.paragraph, default=(clip.get("caption") or "")[:400])
         self.new_tags = discord.ui.TextInput(label="Hashtags (#fyp and the like are added)", required=False,
                                              max_length=200, default=" ".join(clip.get("hashtags") or [])[:200])
+        self.new_tiktok = discord.ui.TextInput(label="TikTok caption (blank: same as above)", required=False, max_length=400,
+                                               style=discord.TextStyle.paragraph, default=(clip.get("tiktok_caption") or "")[:400])
         self.add_item(self.new_caption)
+        self.add_item(self.new_tiktok)
         self.add_item(self.new_tags)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -233,6 +240,9 @@ class TitleModal(discord.ui.Modal, title="Edit the words"):
             return
         tags = [t for t in map(tag, str(self.new_tags.value).split()) if t]
         self.view.bot.db.update("clips", clip["id"], caption=str(self.new_caption.value).strip(),
+                                tiktok_caption=str(self.new_tiktok.value).strip(),
+                                # The owner has read them now, so the notes about the words are settled.
+                                quality_flags_json=[f for f in clip.get("quality_flags") or [] if not f.startswith(FLAG)],
                                 hashtags_json=list(dict.fromkeys(tags)))
         if hook != (clip.get("hook_text") or "") and clip.get("kind") != "longcut":
             await self.view._rerender(interaction, hook_text=hook, title=title)
@@ -329,6 +339,8 @@ class ApprovalBot(discord.Client):
         head += f"\nFull quality on the PC: `{bundle['video']}`"
         await (await self._channel()).send(content=f"{head}\nCaption:\n```\n{bundle['caption'][:1500]}\n```",
                                              file=discord.File(bundle["phone_video"], filename="clip.mp4"))
+        if any(p["platform"] == "instagram" for p in manual) and bundle.get("instagram"):
+            await (await self._channel()).send(f"For Instagram:\n```\n{bundle['instagram'][:1800]}\n```")
         if any(p["platform"] == "youtube" for p in manual):
             await (await self._channel()).send(f"For YouTube, the title and then the description:\n```\n{bundle['youtube'][:1800]}\n```")
 

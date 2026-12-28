@@ -235,6 +235,19 @@ def framing_command(only: list[str] = typer.Argument(None, help="Names of single
                f"{u['calls']} new AI calls, {u['cached']} from the cache.\n{result['sheet']}")
 
 
+@app.command("samples")
+def samples_command(only: list[str] = typer.Argument(None, help="Names of single moments; all when left out.")) -> None:
+    """Make the sample clips with their posts, for the owner to judge. Repeat runs are free."""
+    from .db import Database
+    from .framing_set import run
+
+    cfg = get_config()
+    setup_logging(cfg.path("logs"))
+    result = asyncio.run(run(cfg, Database(cfg.path("clipforge.db")), only or None, "samples", "stage5"))
+    typer.echo(f"{len(result['rows'])} samples, {sum(not r['problems'] for r in result['rows'])} pass the video check.\n"
+               f"{result['posts']}\n{result['sheet']}")
+
+
 @app.command("youtube-connect")
 def youtube_connect() -> None:
     """Log in to YouTube once so approved clips upload automatically."""

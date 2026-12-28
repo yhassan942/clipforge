@@ -49,6 +49,7 @@ edit:
   zoom_on_payoff: true
   min_pause_s: 0.6
   max_removed_share: 0.4
+  cut_fillers: true              # cut "um", "uh" and restarts ("I'm not I'm not"), only where the sound dips
   max_still_s: 5                 # change the zoom a little when nothing else has changed for this long (0 = never)
 
 pipeline:
@@ -93,6 +94,7 @@ render:
   caption_font: "Arial Black"    # any installed font; ships with Windows (Linux/macOS: see docs/INSTALL.md)
   caption_highlight: "#FFE600"
   censor: none
+  min_word_prob: 0.15            # leave words out of the captions when the transcriber was only guessing (0 = show all)
 
 workers: {}                      # set by the profile; override here, e.g.
 #  max_concurrent_channels: 6    # streams recorded at once

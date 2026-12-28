@@ -67,6 +67,8 @@ class EditCfg(BaseModel):
     zoom_on_payoff: bool = True
     min_pause_s: float = 0.6
     max_removed_share: float = 0.4
+    cut_fillers: bool = True           # remove "um", "uh" and restarted phrases
+    dip_db: float = 10.0               # a filler is only cut where the sound is this far under the speech around it
     max_still_s: float = 5.0           # change the zoom a little when nothing else has changed for this long (0 = never)
 
 
@@ -115,6 +117,7 @@ class RenderCfg(BaseModel):
     caption_font: str = "Arial Black"
     caption_highlight: str = "#FFE600"
     censor: str = "none"
+    min_word_prob: float = 0.15        # words the transcriber was less sure of than this are left out of captions
 
 
 class WorkersCfg(BaseModel):

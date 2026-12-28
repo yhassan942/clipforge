@@ -14,6 +14,10 @@ from .textfit import fit
 
 MAX_WORDS = 4
 MAX_CHARS = 18
+MIN_SHOW_S = 0.5                # shorter than this is a flash: joined to the caption next to it
+JOINED_WORDS, JOINED_CHARS = 6, 28      # what still fits on two lines at the full size
+LINGER_S = 0.5                  # how long a caption stays after its last word
+HOLD_S = 0.7                    # a caption with room stays at least this long
 PAUSE_BREAK_S = 0.35
 HOOK_SECONDS = 2.5
 CONTEXT_SECONDS = 2.2
@@ -103,7 +107,8 @@ def apply_glossary(words: list[Word], glossary: dict[str, str]) -> list[Word]:
         while i <= len(out) - len(parts):
             window = [re.sub(r"[^\w]", "", w.w.lower()) for w in out[i:i + len(parts)]]
             if window == parts:
-                out[i:i + len(parts)] = [Word(right, out[i].start, out[i + len(parts) - 1].end)]
+                tail = re.search(r"[^\w]*$", out[i + len(parts) - 1].w)[0]
+                out[i:i + len(parts)] = [Word(right + tail, out[i].start, out[i + len(parts) - 1].end)]
             i += 1
     return out
 
@@ -137,6 +142,41 @@ def chunk_words(words: list[Word]) -> list[list[Word]]:
     return chunks
 
 
+def clear_words(words: list[Word], min_prob: float) -> list[Word]:
+    """Without the words the transcriber was only guessing at: a missing word is
+    not noticed, a wrong one is. A clip saved before confidence was kept shows all."""
+    return [w for w in words if w.prob >= min_prob]
+
+
+def readable_chunks(words: list[Word]) -> list[list[Word]]:
+    """`chunk_words`, with captions that would only flash by joined to a
+    neighbour. Never across a pause, so no word shows before it is said."""
+    chunks = chunk_words(words)
+
+    def shown(i: int) -> float:
+        return chunks[i + 1][0].start - chunks[i][0].start if i + 1 < len(chunks) else HOLD_S
+
+    def joins(i: int) -> bool:
+        """Can chunks i and i+1 be one caption?"""
+        if i < 0 or i + 1 >= len(chunks) or chunks[i + 1][0].start - chunks[i][-1].end >= PAUSE_BREAK_S:
+            return False
+        both = chunks[i] + chunks[i + 1]
+        return len(both) <= JOINED_WORDS and sum(len(w.w) for w in both) + len(both) - 1 <= JOINED_CHARS
+
+    i = 0
+    while i < len(chunks):
+        if shown(i) < MIN_SHOW_S:
+            # The one before when it ends mid-sentence, else the one after.
+            options = [k for k in (i - 1, i) if joins(k)]
+            if options:
+                k = min(options, key=lambda k: chunks[k][-1].w.endswith((".", "?", "!")))
+                chunks[k:k + 2] = [chunks[k] + chunks[k + 1]]
+                i = k
+                continue
+        i += 1
+    return chunks
+
+
 def _join(tokens: list[str], split: int | None) -> str:
     """Tokens as one line, or two with a hard break (\\N) before `split`."""
     return " ".join(tokens) if split is None else " ".join(tokens[:split]) + "\\N" + " ".join(tokens[split:])
@@ -153,7 +193,8 @@ def _card(text: str, font: str, style: tuple[int, int], top: int) -> tuple[str, 
 
 def build_ass(words: list[Word], *, clip_start: float, clip_end: float, layout: str,
               hook_text: str = "", context_text: str = "", font: str = "Arial Black", highlight: str = "#FFE600",
-              censor: str = "none", glossary: dict[str, str] | None = None, place: TextPlace | None = None) -> str:
+              censor: str = "none", glossary: dict[str, str] | None = None, place: TextPlace | None = None,
+              min_prob: float = 0.0) -> str:
     """Return the full .ass file text. Word times are in snapshot seconds and
     are shifted so the clip starts at zero."""
     place = place or place_text(layout)
@@ -193,17 +234,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         lines.append(f"Dialogue: 2,{ass_time(t0)},{ass_time(t0 + CONTEXT_SECONDS)},Ctx,,0,0,0,,"
                      f"{{{tags}\\fad(150,200)}}{text}")
 
-    in_clip = [Word(w.w, w.start - clip_start, w.end - clip_start)
+    in_clip = [Word(w.w, w.start - clip_start, w.end - clip_start, w.prob)
                for w in words if w.end > clip_start and w.start < clip_end]
-    in_clip = apply_glossary(in_clip, glossary or {})
+    in_clip = clear_words(apply_glossary(in_clip, glossary or {}), min_prob)
     if censor == "asterisk":
-        in_clip = [Word(censor_word(w.w), w.start, w.end) for w in in_clip]
+        in_clip = [Word(censor_word(w.w), w.start, w.end, w.prob) for w in in_clip]
 
-    chunks = chunk_words(in_clip)
+    chunks = readable_chunks(in_clip)
     for ci, chunk in enumerate(chunks):
         # A chunk stays up until the next chunk starts, capped so it does not linger.
-        next_start = chunks[ci + 1][0].start if ci + 1 < len(chunks) else chunk[-1].end + 0.6
-        chunk_end = min(next_start, chunk[-1].end + 0.8, duration)
+        next_start = chunks[ci + 1][0].start if ci + 1 < len(chunks) else duration
+        chunk_end = min(next_start, max(chunk[-1].end + LINGER_S, chunk[0].start + HOLD_S), duration)
         size, split = fit([_escape(w.w.upper()) for w in chunk], font, *CAP)
         # Decided per chunk, so a caption never jumps while it is being read.
         under_card = layout.startswith("FACECAM") and max(0.0, chunk[0].start) < card_end

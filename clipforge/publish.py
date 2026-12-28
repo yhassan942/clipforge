@@ -36,7 +36,8 @@ def hashtags_for(clip: dict, cfg: Config, platform: str) -> list[str]:
 def build_caption(clip: dict, cfg: Config, platform: str = "tiktok") -> str:
     """Caption, credit line (when set for that streamer) and hashtags. On YouTube
     this is the description; the title is sent separately."""
-    lines = [clip.get("caption") or clip["title"]]
+    own = clip.get("tiktok_caption") if platform == "tiktok" else None
+    lines = [own or clip.get("caption") or clip["title"]]
     for streamer in cfg.watchlist:
         if streamer.name == clip["streamer"] and streamer.credit_format:
             lines += ["", streamer.credit_format.format(name=streamer.name, handle=clip["handle"])]
@@ -71,7 +72,8 @@ def make_bundle(clip: dict, cfg: Config) -> dict:
         f"YOUTUBE (title, then description)\n{youtube}\n", encoding="utf-8")
     phone = phone_sized_copy(video, folder / "video_discord.mp4")
     log.info("bundle ready: %s", folder)
-    return {"folder": folder, "video": video, "phone_video": phone, "caption": caption, "youtube": youtube}
+    return {"folder": folder, "video": video, "phone_video": phone, "caption": caption, "youtube": youtube,
+            "instagram": build_caption(clip, cfg, "instagram")}
 
 
 @dataclass

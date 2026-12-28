@@ -67,7 +67,7 @@ class Database:
                             ("what_happens", "TEXT"), ("reject_reason", "TEXT"), ("payoff_s", "REAL"),
                             ("edit_json", "TEXT"), ("signals_json", "TEXT"), ("content_box_json", "TEXT"),
                             ("framing", "TEXT"), ("decided_at", "REAL"), ("auto_post", "INTEGER DEFAULT 0"),
-                            ("no_auto", "TEXT"), ("reject_note", "TEXT"), ("caption", "TEXT"), ("look_json", "TEXT")):
+                            ("no_auto", "TEXT"), ("reject_note", "TEXT"), ("caption", "TEXT"), ("tiktok_caption", "TEXT"), ("look_json", "TEXT")):
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE clips ADD COLUMN {column} {ddl}")
         if "what_happens" not in {r[1] for r in self.conn.execute("PRAGMA table_info(test_moments)")}:

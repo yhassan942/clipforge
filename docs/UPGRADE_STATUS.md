@@ -1,11 +1,16 @@
 # Upgrade status
 
-**Current stage:** Stage 4 done, contact sheet approved by the owner on 2026-12-27. Next: the rest of Stage 5 (on-screen
-captions, filler words). Stage 6: code done, **real uploads not done**. Stage 3 closed by the owner with its **target not met**.
+**Current stage:** Stage 5 done, samples approved by the owner on 2026-12-27. Stage 6: code done, **real uploads not done** (needs
+the owner's accounts; set `youtube_privacy: private` first). Stage 3 closed by the owner with its **target not met**.
+## Stage 5 (captions, fillers, posts; `clipforge samples`, repeat runs $0)
+- Owner would post 10 of 10 samples: 7 at first, the other 3 after fixes built on those same samples. 679 tests pass.
+- Names come only from config, stream title and category (`names.py`). Words under 0.15 confidence are not captioned: a
+  second listen agreed with 7 of 53. Captions under 0.5 s: 183 of 896 before, 21 of 756 now.
+- Fillers are cut only where the sound dips 10 dB: 3 of 7 found in 26 videos. Whisper leaves most "um"s out.
+- A words check that still fails is flagged in Discord and blocks auto-post. Not run on a live stream yet (nor is Stage 4).
 ## Stage 4 (phone framing, `clipforge framing`, repeat runs $0)
-- 10 real moments, all four layouts, 10 of 10 pass the automatic checks. Webcam shown on top: 0 of 5 before, 5 of 5 now.
-- Webcam border from fixed straight edges (YuNet faces, owner approved). Unsure means the whole screen.
-- One AI note per passed clip (`pipeline/look.py`, about $0.0004) places the crop; the judge is unchanged. 331 tests pass.
+- 10 of 10 real moments pass the automatic checks. Webcam on top: 0 of 5 before, 5 of 5 now. Unsure means the whole screen.
+- One AI note per passed clip (`pipeline/look.py`, about $0.0004) places the crop; the judge is unchanged.
 ## Stage 6 (posting queue, YouTube, Instagram, auto-post)
 - Tested on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
   owner's OK. Needs: Google Cloud project, OAuth file, audit form; Instagram professional account, Page, Meta app.
@@ -24,14 +29,11 @@ captions, filler words). Stage 6: code done, **real uploads not done**. Stage 3 
 ## Stage 2 gate (tuning set, `clipforge eval --gate-only`, $0)
 Target: keep 17 of 18 good, drop 15 of 30 bad. Before: 3 and 20. **Now (`settings.yaml`): 16 and 14**, 73 AI calls an hour.
 ## Stage 1 baseline (tuning set, 18 good and 30 bad, `clipforge eval`)
-Precision 1 of 2 (50%), recall 1 of 18 (6%), $0.0018 per judged candidate. Good moments lost at: detector
-10, evidence gate 5, AI editor 2. Labels: 20 good, 53 bad, 5 skipped.
+Precision 1 of 2, recall 1 of 18, $0.0018 per judged candidate. Good moments lost at: detector 10, gate 5, editor 2.
 ## Decisions
 - Nov 16 footage, log and database: verified copy in `data/archive/2026-11-16` (24.5 GB).
 - No verdict, no render, also for `!clip` and `replay --force`. Pillow measures text.
 ## Open
-- **Chat** recovered for 20 of 32 recordings with TwitchDownloaderCLI (`data/tools`, owner approved). The
-  VODs of lacy, plaqueboymax, angryginge13 and wehoopinx are gone.
-- When the recorder restarts, a snapshot across the gap has its peak time shifted, live too.
-- Held moments are lost on a restart.
+- **Chat** recovered for 20 of 32 recordings (TwitchDownloaderCLI). Lacy, plaqueboymax, angryginge13, wehoopinx: VODs gone.
+- When the recorder restarts, a snapshot across the gap has its peak time shifted, live too. Held moments are lost.
 - Owner's earlier edits (Just Chatting) are in `git stash` on `phase-1`.

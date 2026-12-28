@@ -3,6 +3,8 @@
 Three edits make a raw stream moment feel like a short:
 - Jump cuts: pauses with no speech and quiet audio are removed, so the
   clip never sits on dead air.
+- Fillers and restarts: "um", "uh" and "I'm not I'm not going" lose the part
+  that says nothing, only where the sound dips so the cut cannot be heard.
 - Cold open: the first second flashes the payoff (the punchline, the scream,
   the crash), then the clip plays from the setup. Viewers decide in about a
   second whether to keep watching, so they see why they should.
@@ -17,6 +19,7 @@ edited timeline.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 
 from ..pipeline.transcribe import Word
@@ -29,6 +32,17 @@ COLD_BEFORE, COLD_AFTER = 0.3, 1.5
 MIN_BEAT = 1.6                # no two changes closer together than this
 # Zoom levels to step through, one per beat. Never as close as the payoff zoom.
 STYLES = {"in_out": (1.06, 1.0), "steps": (1.04, 1.08, 1.0), "late": (1.0, 1.07, 1.0, 1.05)}
+# "Hmm", "oh" and "ah" are left out: those are reactions.
+FILLERS = {"um", "umm", "uh", "uhh", "uhm", "erm"}
+# Repeating one of these is a stutter. "No no", "go go", "chat, chat" are meant,
+# and "you you" or "that that" can be correct.
+STUTTERS = {"i", "i'm", "a", "an", "the", "and", "but", "to", "of", "in", "my", "he", "she", "it", "it's", "we", "they",
+            "he's", "she's", "they're", "we're", "if", "is", "was", "so", "or", "for", "with", "at", "that's"}
+# Nobody finishes a thought on one of these, so a phrase that does was broken off.
+UNFINISHED = {"a", "an", "the", "and", "but", "to", "of", "my", "is", "was", "if", "or", "for", "with", "at", "i", "i'm"}
+RESTART_GAP_S = 0.5
+MIN_PLAYED = 0.35             # less of a word than this is not a word any more
+DIP_REACH = 0.08              # how far a cut may move to land where the sound dips
 MIN_SETUP_FOR_COLD = 6.0      # a cold open only helps when the payoff is not already near the start
 
 
@@ -78,20 +92,90 @@ def find_cuts(start: float, end: float, words: list[Word], quiet: list[tuple[flo
     return cuts
 
 
+def _plain(word: str) -> str:
+    return re.sub(r"[^\w']", "", word.lower().replace("’", "'"))
+
+
+def wasted_words(words: list[Word]) -> list[tuple[int, int]]:
+    """(first, after last) of every run of words that says nothing: fillers, and
+    the first try of a phrase that is started again."""
+    plain = [_plain(w.w) for w in words]
+    ends = [w.w.rstrip().endswith((".", "?", "!")) for w in words]
+    out: list[tuple[int, int]] = []
+    i = 0
+    while i < len(words):
+        if plain[i] in FILLERS:
+            out.append((i, i + 1))
+            i += 1
+            continue
+        if re.search(r"\w[-–—]$", words[i].w) and i + 1 < len(words) and plain[i + 1].startswith(plain[i]) \
+                and words[i + 1].start - words[i].end < RESTART_GAP_S:
+            out.append((i, i + 1))      # "wh- what"
+            i += 1
+            continue
+        for n in (3, 2, 1):
+            a, b = plain[i:i + n], plain[i + n:i + 2 * n]
+            if len(b) < n or a != b or not all(a) or any(ends[i:i + n]) \
+                    or words[i + n].start - words[i + n - 1].end >= RESTART_GAP_S:
+                continue                # a full stop or a pause between them: said twice on purpose
+            if n == 1:
+                if a[0] not in STUTTERS:
+                    continue
+            elif len(set(a)) == 1 or a[0] not in STUTTERS:
+                continue
+            elif a[-1] not in UNFINISHED:
+                # "I can't, I can't." is a reaction. "I'm not I'm not going" is a restart.
+                after = i + 2 * n
+                goes_on = after < len(words) and not ends[after - 1] and words[after].start - words[after - 1].end < RESTART_GAP_S
+                if not goes_on or plain[after:after + n] == a or plain[max(0, i - n):i] == a:
+                    continue
+            out.append((i, i + n))
+            i += n
+            break
+        else:
+            i += 1
+    return out
+
+
+def find_fillers(start: float, end: float, words: list[Word], dips: list[tuple[float, float]],
+                 *, protect: tuple[float, float] | None = None) -> list[tuple[float, float]]:
+    """Cuts for the wasted words inside [start, end]. Both sides of a cut must
+    land in a dip in the sound (`dips`), or it would be heard; if not, it stays."""
+    def dip_near(t: float) -> float | None:
+        # Inside the dip, not on its edge, where the sound is still falling or already rising.
+        spots = [min(max(t, a + min(0.03, (b - a) / 2)), b - min(0.03, (b - a) / 2))
+                 for a, b in dips if a - DIP_REACH <= t <= b + DIP_REACH]
+        return min(spots, key=lambda s: abs(s - t), default=None)
+
+    inside = [w for w in words if w.end > start and w.start < end]
+    cuts = []
+    for i, j in wasted_words(inside):
+        if j >= len(inside):
+            continue                    # nothing follows: the end of the clip is chosen elsewhere
+        c0, c1 = dip_near(inside[i].start), dip_near(inside[j].start)
+        if c0 is None or c1 is None or c1 - c0 < 0.1 or c0 <= start + 0.3 or c1 >= end - 0.3:
+            continue
+        if protect and _overlap(c0, c1, *protect):
+            continue
+        cuts.append((round(c0, 3), round(c1, 3)))
+    return cuts
+
+
 def plan_edit(start: float, end: float, words: list[Word], quiet: list[tuple[float, float]],
               payoff_s: float | None, *, jump_cuts: bool = True, cold_open: bool = True,
               zoom: bool = True, min_pause: float = 0.6, max_removed_share: float = 0.4,
-              min_len: float = 8.0) -> list[Piece]:
-    """Return the pieces to play, in order. Times are snapshot seconds."""
+              min_len: float = 8.0, dips: list[tuple[float, float]] | None = None) -> list[Piece]:
+    """Return the pieces to play, in order. Times are snapshot seconds. `dips`
+    are short dips in the sound; without them no filler words are cut."""
     if end - start <= 0:
         return []
     payoff = payoff_s if payoff_s is not None and start < payoff_s < end else None
     protect = (payoff - PROTECT_BEFORE, payoff + PROTECT_AFTER) if payoff is not None else None
 
     chosen: list[tuple[float, float]] = []
+    budget = min((end - start) * max_removed_share, max(0.0, (end - start) - min_len))
+    removed = 0.0
     if jump_cuts:
-        budget = min((end - start) * max_removed_share, max(0.0, (end - start) - min_len))
-        removed = 0.0
         # Longest pauses go first: they are the deadest air.
         for c0, c1 in sorted(find_cuts(start, end, words, quiet, min_pause=min_pause, protect=protect),
                              key=lambda c: c[0] - c[1]):
@@ -99,7 +183,16 @@ def plan_edit(start: float, end: float, words: list[Word], quiet: list[tuple[flo
                 continue
             chosen.append((c0, c1))
             removed += c1 - c0
-        chosen.sort()
+    for c0, c1 in find_fillers(start, end, words, dips or [], protect=protect):
+        # Joined with a cut it touches, so no sliver of sound is left between them.
+        near = [c for c in chosen if c[0] - 0.1 <= c1 and c0 <= c[1] + 0.1]
+        whole = (min([c0] + [c[0] for c in near]), max([c1] + [c[1] for c in near]))
+        extra = whole[1] - whole[0] - sum(b - a for a, b in near)
+        if removed + extra > budget:
+            continue
+        chosen = [c for c in chosen if c not in near] + [whole]
+        removed += extra
+    chosen.sort()
 
     pieces: list[Piece] = []
     cursor = start
@@ -178,18 +271,28 @@ def output_duration(pieces: list[Piece]) -> float:
 
 
 def map_words(words: list[Word], pieces: list[Piece]) -> list[Word]:
-    """Words on the edited timeline (zero = first frame of the clip). A word
-    cut by a piece edge keeps only the part that plays."""
-    out: list[Word] = []
+    """Words on the edited timeline (zero = first frame of the clip). A word cut
+    by a piece edge keeps only the part that plays, and is left out when little
+    of it does. A word running across two pieces with nothing cut between them
+    is still one word."""
+    heard: list[list] = []          # [word, start, end, snapshot second where it stopped]
     offset = 0.0
-    for p in pieces:
+    for k, p in enumerate(pieces):
+        plays_on = k > 0 and pieces[k - 1].source == p.source and abs(pieces[k - 1].src_b - p.src_a) < 0.002
+        carried = {id(h[0]): h for h in heard if h[3] == pieces[k - 1].src_b} if plays_on else {}
         for w in words:
-            hit = _overlap(w.start, w.end, p.src_a, p.src_b)
-            if hit and hit[1] - hit[0] >= 0.05:
-                out.append(Word(w.w, round(hit[0] - p.src_a + offset, 3), round(hit[1] - p.src_a + offset, 3),
-                                getattr(w, "prob", 1.0)))
+            tiny = w.end - w.start < 0.05       # hardly any length: still a word that was said
+            hit = _overlap(w.start, w.start + 0.05 if tiny else w.end, p.src_a, p.src_b)
+            if not hit or (tiny and w.start < p.src_a):
+                continue
+            start, end = hit[0] - p.src_a + offset, hit[1] - p.src_a + offset
+            if id(w) in carried:
+                carried[id(w)][2:] = [end, hit[1]]
+            else:
+                heard.append([w, start, end, hit[1]])
         offset += p.length
-    return out
+    return [Word(w.w, round(a, 3), round(b, 3), w.prob) for w, a, b, _ in heard
+            if w.end - w.start < 0.05 or b - a >= max(0.05, MIN_PLAYED * (w.end - w.start)) - 1e-6]
 
 
 def pieces_from_json(items: list[dict] | None) -> list[Piece] | None:
