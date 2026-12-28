@@ -202,20 +202,35 @@ def label(port: int = typer.Option(8001, help="Local port for the page.")) -> No
 
 @app.command("eval")
 def eval_command(
-    split: str = typer.Option("tune", help="'tune', or 'holdout' (only when a stage asks for it)."),
+    split: str = typer.Option("tune", help="'tune', 'mine' (clips you approved or rejected), or 'holdout' (only for a final check)."),
     max_cost: float = typer.Option(1.0, help="Refuse to start if the AI calls could cost more than this (USD)."),
     gate_only: bool = typer.Option(False, "--gate-only", help="Test only the free steps, without the AI."),
 ) -> None:
     """Measure precision and recall against your labels. Repeat runs are free."""
     from .db import Database
-    from .evaluate import report, run_eval
+    from .evaluate import report, report_mine, run_eval, run_mine
+    from .testset import keep_decided
 
-    if split not in ("tune", "holdout"):
-        raise typer.BadParameter("use tune or holdout")
+    if split not in ("tune", "holdout", "mine"):
+        raise typer.BadParameter("use tune, mine or holdout")
     cfg = get_config()
     setup_logging(cfg.path("logs"))
+    if split == "mine":
+        db = Database(cfg.path("clipforge.db"))
+        keep_decided(cfg, db)
+        typer.echo(report_mine(asyncio.run(run_mine(cfg, db, max_cost=max_cost))))
+        return
     typer.echo(report(asyncio.run(run_eval(cfg, Database(cfg.path("clipforge.db")), split, max_cost=max_cost,
                                     gate_only=gate_only))))
+
+
+@app.command()
+def stats(days: float = typer.Option(14, help="How far back to count what happened to moments.")) -> None:
+    """Show how many clips you approve, by score, kind and signals, and where moments get lost."""
+    from .db import Database
+    from .stats import quality, report
+
+    typer.echo(report(quality(Database(get_config().path("clipforge.db")), days)))
 
 
 @app.command("framing")

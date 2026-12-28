@@ -16,6 +16,8 @@ from pathlib import Path
 from .config import Config
 from .db import Database
 from .gate import VIEWER_CLUSTER_S, parse_time
+from .pipeline.process import MomentJob
+from .pipeline.taste import about_taste, decided
 from .replay import Recording, SegmentSignals, load_folder, segment_times, simulate
 from .util import ffmpeg as ff
 from .util.log import get_logger
@@ -213,6 +215,64 @@ def make_preview(rec: Recording, peak: float, out: Path, cfg: Config) -> float:
     finally:
         raw.unlink(missing_ok=True)
     return max(0.0, peak - rec.footage_start(t0, t1))
+
+
+# ---- the owner's own decisions ----------------------------------------------
+
+def decided_folder(cfg: Config) -> Path:
+    return home(cfg) / "decided"
+
+
+def keep_decided(cfg: Config, db: Database) -> int:
+    """Save a small copy of the footage, and what the editor was told, for every
+    clip the owner judged. Live footage is deleted after a day, and without it a
+    change to the editor could never be tried on real decisions."""
+    folder, new = decided_folder(cfg), 0
+    for clip in decided(db):
+        video, source = folder / f"{clip['id']}.mp4", Path(clip["snapshot_path"] or "")
+        if video.exists() or not source.is_file():
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = db.query("SELECT * FROM candidates WHERE clip_id = ?", (clip["id"],))
+        job = (rows[0].get("job") if rows else None) or _rebuilt_job(clip, rows[0] if rows else {}, source, cfg)
+        # The editor sees stills 400 pixels wide, so 720p loses nothing it uses.
+        tmp = video.with_suffix(".part.mp4")
+        try:
+            ff.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source), "-vf", "scale=-2:720,fps=30",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-threads", "3", "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart", str(tmp)], timeout=180)
+            (folder / f"{clip['id']}.json").write_text(json.dumps({**job, "words": clip.get("transcript") or []}), encoding="utf-8")
+            tmp.replace(video)
+            new += 1
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            log.warning("could not keep the footage of clip %d: %s", clip["id"], exc)
+    return new
+
+
+def _rebuilt_job(clip: dict, row: dict, source: Path, cfg: Config) -> dict:
+    """For clips from before jobs were saved: chat and earlier speech are gone, and
+    the peak is known to within a few seconds. Marked, so results can say so."""
+    c, comp, ev = cfg.settings.clip, row.get("components") or {}, row.get("evidence") or {}
+    spare = max(0.0, ff.probe(source)["duration"] - c.pre_roll_s - c.post_roll_s)
+    return {**MomentJob(
+        clip["streamer"], clip["platform"], clip["handle"], source, round(c.pre_roll_s + spare / 2, 1),
+        category=clip["category"] or "", stream_title=row.get("stream_title") or "", hype_peak=row.get("hype_peak") or 0.0,
+        chat_z=comp.get("chat_z", 0.0), audio_z=comp.get("audio_z", 0.0), motion_z=comp.get("motion_z", 0.0),
+        moment_ts=clip["moment_ts"] or 0.0, signals=clip.get("signals") or [], signal_kinds=ev.get("kinds") or [],
+        strong=bool(ev.get("strong"))).to_json(), "partial": True}
+
+
+def decided_moments(cfg: Config, db: Database) -> list[dict]:
+    """The clips the owner judged whose footage was kept, oldest first. Rejections
+    for the cut or the layout are left out: they say nothing about the moment."""
+    out = []
+    for clip in reversed(about_taste(decided(db))):
+        video = decided_folder(cfg) / f"{clip['id']}.mp4"
+        if video.exists():
+            data = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+            out.append({"clip": clip, "video": video, "job": data, "label": "good" if clip["approval_status"] == "approved" else "bad"})
+    return out
 
 
 def save_label(db: Database, cfg: Config, moment_id: int, label: str | None, kind: str = "", reason: str = "") -> None:

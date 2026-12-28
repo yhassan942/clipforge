@@ -220,9 +220,9 @@ class ChannelSession(MomentGate):
             self.db.update("candidates", cid, step="snapshot_failed", moment_id=moment_id)
             return
         path, wall_start = result
-        self.db.update("candidates", cid, step="queued", moment_id=moment_id)
-        await self.submit(self.make_job(trigger, path, wall_start, evidence, moment_id=moment_id,
-                                        candidate_id=cid, force=force))
+        job = self.make_job(trigger, path, wall_start, evidence, moment_id=moment_id, candidate_id=cid, force=force)
+        self.db.update("candidates", cid, step="queued", moment_id=moment_id, job_json=job.to_json())
+        await self.submit(job)
 
     async def manual_clip(self, last_seconds: float = 40) -> None:
         """Clip the last N seconds right now (the !clip command)."""

@@ -299,6 +299,8 @@ def failed_check(r: RankResult, ctx: RankContext, cfg: Config) -> str:
     """Why the judge's own answer does not hold up, or ""."""
     if weak := weak_rating(r, cfg):
         return weak
+    if r.category in cfg.settings.rank.skip_kinds:
+        return f"kind {r.category} is switched off (rank.skip_kinds)"
     if wrong := proof.check(r.quote, r.quote_s, r.frame_s, r.frame_shows, ctx.words, [t for t, _ in ctx.frames]):
         return f"no proof: {wrong}"
     if not r.test_passed:

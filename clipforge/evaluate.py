@@ -3,28 +3,35 @@
 Each recording is replayed through the live gate, and what passes goes to the
 AI editor with every reply cached, so a repeat run is identical and free.
 Only the tuning channels are used unless the held-back split is asked for.
+
+`--split mine` replays the clips the owner approved or rejected instead. Each is
+judged with only the examples that existed before it, as it would have been live.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import os
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from .config import Config
 from .db import Database
 from .pipeline import process
+from .pipeline.process import MomentJob
 from .pipeline.rank import NotJudged
 from .pipeline.transcribe import Transcript, Word
 from .replay import Decision, Recording, simulate
-from .testset import home, load_recording, recording_info
+from .stats import ranking
+from .testset import decided_moments, home, load_recording, recording_info
 from .util.log import get_logger
 
 log = get_logger("eval")
 MATCH_S = 20                  # a decision this close to a labeled moment is about that moment
 EST_COST_PER_CALL = 0.004            # triage plus judge
-PARALLEL = 3
+PARALLEL = 6          # mostly waiting for ffmpeg stills or the AI
 
 
 def match(peak: float, decisions: list[Decision]) -> Decision | None:
@@ -68,6 +75,73 @@ async def judge(rec: Recording, d: Decision, cfg: Config, db: Database) -> tuple
         "standalone": j.result.standalone, "kind_ai": j.result.category, "by": j.result.source, "usage": j.usage}
 
 
+def _replay(name: str, item: dict, cfg: Config) -> tuple[Recording, list[Decision]]:
+    rec = load_recording(name, item, cfg)
+    return rec, simulate(rec, cfg)[1]
+
+
+async def _replay_all(names: list[str], info: dict, cfg: Config) -> list[tuple[Recording, list[Decision]]]:
+    """Every recording through the gate. Pure Python, so many of them go to
+    separate processes; a third of the cores stays free."""
+    if len(names) < 4:
+        return [await asyncio.to_thread(_replay, n, info[n], cfg) for n in names]
+    loop = asyncio.get_running_loop()
+    with ProcessPoolExecutor(max(1, min(len(names), (os.cpu_count() or 2) * 2 // 3))) as pool:
+        return list(await asyncio.gather(*(loop.run_in_executor(pool, _replay, n, info[n], cfg) for n in names)))
+
+
+async def run_mine(cfg: Config, db: Database, *, max_cost: float = 1.0) -> dict:
+    """Judge the owner's own approved and rejected clips again."""
+    moments = decided_moments(cfg, db)
+    if len(moments) * EST_COST_PER_CALL > max_cost:
+        raise ValueError(f"{len(moments)} AI calls could cost about ${len(moments) * EST_COST_PER_CALL:.2f}, over the ${max_cost:.2f} limit")
+    limit = asyncio.Semaphore(PARALLEL)
+
+    async def one(m: dict) -> dict:
+        clip, job = m["clip"], MomentJob.from_json({**m["job"], "snapshot_path": str(m["video"])})
+        job.candidate_id = job.moment_id = None         # the live records stay as they were
+        job.transcript = Transcript(words=[Word(w["w"], w["start"], w["end"], w.get("prob", 1.0)) for w in m["job"]["words"]])
+        known = process.owner_examples(db, before=clip["id"]) + process.labeled_examples(db)
+        row = {"clip": clip["id"], "label": m["label"], "partial": bool(m["job"].get("partial")), "kind": clip["clip_type"],
+               "title": clip["title"], "signals": job.signal_kinds}
+        async with limit:
+            try:
+                j = await process.judge_moment(job, cfg, db, taste=known, cache_dir=home(cfg) / "cache" / "llm")
+            except NotJudged as exc:
+                return {**row, "step": "unjudged", "reason": str(exc)}
+        return {**row, "step": "editor" if j.rejected else "kept", "score": j.score, "kind_ai": j.result.category,
+                "reason": j.result.reason, "usage": j.usage}
+
+    rows = list(await asyncio.gather(*map(one, moments)))
+    usages = [r.pop("usage") for r in rows if "usage" in r]
+    result = {"split": "mine", **summarize(rows), "rows": rows, "partial": sum(r["partial"] for r in rows),
+              "ranking": ranking(*([r["score"] for r in rows if r["label"] == k and "score" in r] for k in ("good", "bad")))}
+    out = home(cfg) / "eval_mine.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=1), encoding="utf-8")
+    return {**result, "paid_calls": sum(u["calls"] for u in usages), "paid_usd": sum(u["cost"] for u in usages if u["calls"])}
+
+
+def report_mine(r: dict) -> str:
+    n = r["good"] + r["bad"]
+    lines = [f"Your own decisions: {r['good']} approved, {r['bad']} rejected, with footage kept",
+             f"Before     {_share(r['good'], n)}  of the clips you were sent were good",
+             f"Precision  {_share(r['kept_good'], r['kept_good'] + r['kept_bad'])}  of the clips it would send now",
+             f"Recall     {_share(r['kept_good'], r['good'])}  of the clips you approved would still be sent"]
+    if r["ranking"] is not None:
+        lines.append(f"Score      a good clip scores above a bad one {r['ranking']:.0%} of the time (50% is a coin flip)")
+    lines += [f"  {'ok   ' if (x['step'] == 'kept') == (x['label'] == 'good') else 'WRONG'} clip {x['clip']:<5}{x['label']:<5}"
+              f"{x['step']:<9}{x.get('score', 0):>5.0f}  {(x['title'] or '')[:60]}" for x in r["rows"]]
+    if r["partial"]:
+        lines.append(f"{r['partial']} clips are from before chat and earlier speech were saved, so the AI sees less than it did live")
+    if r["unjudged"]:
+        lines.append(f"WARNING: {r['unjudged']} moments got no AI verdict, so these numbers are incomplete")
+    if n < 30:
+        lines.append(f"{n} decisions are too few to prove a change helps. Aim for 30 or more, with at least 10 of each.")
+    lines.append(f"This run: {r['paid_calls']} new API calls, ${r['paid_usd']:.4f}")
+    return "\n".join(lines)
+
+
 async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: float = 1.0,
                    gate_only: bool = False) -> dict:
     labeled = db.query("SELECT * FROM test_moments WHERE split = ? AND label IN ('good', 'bad') "
@@ -76,9 +150,8 @@ async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: 
     work: list[tuple[dict, Recording, Decision | None]] = []
     extra = passes = 0
     seconds = 0.0
-    for name in sorted({m["recording"] for m in labeled}):
-        rec = await asyncio.to_thread(load_recording, name, info[name], cfg)
-        _, decisions = await asyncio.to_thread(simulate, rec, cfg)
+    names = sorted({m["recording"] for m in labeled})
+    for name, (rec, decisions) in zip(names, await _replay_all(names, info, cfg)):
         mine = [(m, rec, match(m["peak_ts"], decisions)) for m in labeled if m["recording"] == name]
         work += mine
         matched = {id(d) for _, _, d in mine}

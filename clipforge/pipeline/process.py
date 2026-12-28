@@ -10,7 +10,7 @@ import asyncio
 import re
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields as fields_of
 from pathlib import Path
 
 from ..config import Config
@@ -59,6 +59,17 @@ class MomentJob:
     sound: str = ""                                         # the loudness around the peak, in words
     transcript: Transcript | None = None                    # kept while held, so a retry skips Whisper
     candidate_id: int | None = None                         # row in the candidates table
+    max_age_minutes: float | None = None                    # set after a restart: how old it may be, instead of the usual limit
+
+    def to_json(self) -> dict:
+        """Everything but the transcript, so the job can be done again after a restart or in a test."""
+        out = {f.name: getattr(self, f.name) for f in fields_of(self) if f.name != "transcript"}
+        return {**out, "snapshot_path": str(self.snapshot_path)}
+
+    @classmethod
+    def from_json(cls, data: dict) -> "MomentJob":
+        known = {f.name for f in fields_of(cls)}
+        return cls(**{**{k: v for k, v in data.items() if k in known}, "snapshot_path": Path(data["snapshot_path"])})
 
 
 def snap_to_words(start: float | None, end: float | None, words: list[Word], snapshot_dur: float,
@@ -90,12 +101,13 @@ def snap_to_words(start: float | None, end: float | None, words: list[Word], sna
     return round(start, 2), round(end, 2)
 
 
-def owner_examples(db: Database) -> list[Example]:
+def owner_examples(db: Database, before: int | None = None) -> list[Example]:
     """Every clip the owner approved or rejected, newest first. This is how the
-    editor learns the house taste: each tap becomes an example."""
+    editor learns the house taste: each tap becomes an example. `before` leaves out
+    that clip and later ones, so a test sees only what was known at the time."""
     rows = db.query("SELECT approval_status, what_happens, reject_reason, reject_note, clip_type FROM clips WHERE kind = 'short' "
-                    "AND approval_status IN ('approved', 'rejected') AND what_happens != '' "
-                    "ORDER BY COALESCE(approved_at, 0) DESC, id DESC")
+                    "AND approval_status IN ('approved', 'rejected') AND what_happens != '' AND id < ? "
+                    "ORDER BY COALESCE(approved_at, 0) DESC, id DESC", (before if before is not None else 1 << 60,))
     return [Example(r["approval_status"] == "approved", r["clip_type"] or "other", r["what_happens"],
                     "" if r["approval_status"] == "approved" else why_rejected(r) or "not good enough")
             for r in about_taste(rows)]
@@ -301,6 +313,16 @@ def _already_clipped(job: MomentJob, t0: float, t1: float) -> bool:
     """True when at least half of t0..t1 (or of an earlier clip) is in an earlier clip."""
     return any(min(t1, b) - max(t0, a) >= 0.5 * min(t1 - t0, b - a)
                for a, b in _made.get(_stream(job), []))
+
+
+def remember_clips(db: Database, hours: float = 2) -> None:
+    """After a restart: which parts of a stream recent clips already show."""
+    for row in db.query("SELECT c.job_json, k.start_s, k.end_s FROM candidates c JOIN clips k ON k.id = c.clip_id "
+                        "WHERE c.source = 'live' AND c.job_json IS NOT NULL AND c.created_at > ?", (time.time() - hours * 3600,)):
+        if row.get("job"):
+            job = MomentJob.from_json(row["job"])
+            origin = job.moment_ts - job.peak_offset_s
+            _made.setdefault(_stream(job), []).append((origin + row["start_s"], origin + row["end_s"]))
 
 
 def _duplicate(job: MomentJob, db: Database) -> None:

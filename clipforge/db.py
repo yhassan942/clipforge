@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 
 JSON_FIELDS = {"transcript_json", "title_options_json", "hashtags_json", "quality_flags_json",
                "timings_json", "components_json", "edit_json", "signals_json", "content_box_json", "look_json",
-               "evidence_json", "ratings_json", "state_json"}
+               "evidence_json", "ratings_json", "state_json", "job_json"}
 
 
 class Database:
@@ -72,6 +72,8 @@ class Database:
                 self.conn.execute(f"ALTER TABLE clips ADD COLUMN {column} {ddl}")
         if "what_happens" not in {r[1] for r in self.conn.execute("PRAGMA table_info(test_moments)")}:
             self.conn.execute("ALTER TABLE test_moments ADD COLUMN what_happens TEXT")
+        if "job_json" not in {r[1] for r in self.conn.execute("PRAGMA table_info(candidates)")}:
+            self.conn.execute("ALTER TABLE candidates ADD COLUMN job_json TEXT")
         existing = {r[1] for r in self.conn.execute("PRAGMA table_info(posts)")}
         for column, ddl in (("auto", "INTEGER DEFAULT 0"), ("privacy", "TEXT"), ("tries", "INTEGER DEFAULT 0"),
                             ("next_try", "REAL"), ("state_json", "TEXT"), ("told", "INTEGER DEFAULT 1"),

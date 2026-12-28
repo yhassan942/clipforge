@@ -17,12 +17,13 @@ from .approve import ApprovalBot, run_bot
 from .config import ROOT, Config
 from .db import Database
 from .longcut import build_longcut
-from .pipeline.process import MomentJob, finish_rerender, process_moment
+from .pipeline.process import MomentJob, finish_rerender, process_moment, remember_clips
 from .pipeline.rank import NotJudged
 from .pipeline.taste import learn
 from .posting import NAMES, UPLOADERS, Posting
 from .publish import make_bundle
 from .session import ChannelSession
+from .testset import keep_decided
 from .util.log import get_logger
 from .watch.live import LiveWatcher, pick_slots
 
@@ -208,6 +209,37 @@ class Supervisor:
                     log.error("could not start session for %s: %s", status.key, exc)
             await asyncio.sleep(POLL_SECONDS)
 
+    async def resume(self) -> int:
+        """Pick up what was waiting when the app last stopped. Moments still fresh
+        enough go back in the queue, the rest are marked as lost, so the numbers stay
+        honest. Finished clips the owner was never sent are sent now."""
+        now, p, found = time.time(), self.cfg.settings.pipeline, 0
+        self.db.write(("UPDATE sessions SET status = 'interrupted' WHERE status = 'live'", ()))
+        remember_clips(self.db)
+        for row in self.db.query("SELECT * FROM candidates WHERE source = 'live' AND step IN ('queued', 'held', 'judged') ORDER BY id"):
+            made = self.db.query("SELECT id FROM clips WHERE moment_id = ?", (row["moment_id"],)) if row["moment_id"] else []
+            if made:
+                self.db.update("candidates", row["id"], step="rendered", clip_id=made[0]["id"])
+                continue
+            job = MomentJob.from_json(row["job"]) if row.get("job") else None
+            if job and now - job.moment_ts <= p.resume_minutes * 60 and job.snapshot_path.is_file():
+                job.max_age_minutes = p.resume_minutes
+                self.db.update("candidates", row["id"], step="queued")
+                await self.submit(job)
+                found += 1
+                continue
+            self.db.update("candidates", row["id"], step="lost", reason="the app stopped before it was done")
+            if row["moment_id"]:
+                self.db.update("moments", row["moment_id"], status="expired")
+        if found:
+            log.info("resumed %d moment(s) that were waiting when ClipForge last stopped", found)
+        since = now - self.cfg.settings.approval.expire_minutes * 60
+        for clip in self.db.query("SELECT * FROM clips WHERE approval_status = 'pending' AND discord_message_id IS NULL "
+                                  "AND created_at > ? ORDER BY id", (since,)):
+            if self.bot.enabled and Path(clip["preview_path"]).is_file():
+                self.spawn(self._show(clip))
+        return found
+
     def _drop(self, job: MomentJob, step: str, why: str) -> None:
         if job.candidate_id:
             self.db.update("candidates", job.candidate_id, step=step, reason=why[:500])
@@ -223,7 +255,7 @@ class Supervisor:
                 self.spawn(self.bot.notify(
                     f"The AI editor is not answering: {why[:300]}. Moments are held and retried for up to "
                     f"{p.max_job_age_minutes} minutes. Nothing is rendered until it answers."))
-        if time.time() + p.hold_retry_s - job.moment_ts > p.max_job_age_minutes * 60:
+        if time.time() + p.hold_retry_s - job.moment_ts > (job.max_age_minutes or p.max_job_age_minutes) * 60:
             self.stats["dropped_unjudged"] += 1
             log.warning("dropped a %s moment: never judged before it went stale (%s)", job.streamer, why)
             self.db.event("editor", "warning", f"{job.streamer}: dropped unjudged: {why}")
@@ -249,7 +281,7 @@ class Supervisor:
             self.busy += 1
             try:
                 age = time.time() - job.moment_ts
-                if age > p.max_job_age_minutes * 60 and not job.force:
+                if age > (job.max_age_minutes or p.max_job_age_minutes) * 60 and not job.force:
                     # Too late to be first with it. Say so instead of dropping it silently.
                     self.stats["dropped_stale"] += 1
                     log.warning("dropped a %s moment: it waited %.0f min in the queue (limit %d). "
@@ -298,14 +330,22 @@ class Supervisor:
         st = self.cfg.settings.storage
         while True:
             try:
+                if st.keep_decided:         # before the footage of those clips is deleted
+                    await asyncio.to_thread(keep_decided, self.cfg, self.db)
                 await asyncio.to_thread(cleanup_disk, self.cfg, {str(s.dir) for s in self.sessions.values()},
-                                        self.posting.keep_files())
+                                        self.posting.keep_files() | self._waiting_footage())
                 free_gb = shutil.disk_usage(ROOT).free / 1e9
                 if free_gb < st.min_free_gb_alert:
                     await self.bot.notify(f"Low disk space: {free_gb:.0f} GB free.")
             except Exception as exc:
                 log.warning("cleanup failed: %s", exc)
             await asyncio.sleep(600)
+
+    def _waiting_footage(self) -> set[str]:
+        """Footage of clips the owner has not answered yet: a new trim needs it, and
+        after the answer it becomes a test case."""
+        return {r["snapshot_path"] for r in self.db.query(
+            "SELECT snapshot_path FROM clips WHERE approval_status = 'pending' AND snapshot_path IS NOT NULL")}
 
     async def _dashboard(self) -> None:
         from .dashboard import serve
@@ -398,6 +438,7 @@ class Supervisor:
                  asyncio.create_task(self._guard("expiry", self._expiry_loop)),
                  asyncio.create_task(self._guard("posting news", self._news_loop))]
         tasks += [asyncio.create_task(self._guard(f"posting {p}", lambda p=p: self._posting_loop(p))) for p in UPLOADERS]
+        await self.resume()
         for row in self.db.query("SELECT DISTINCT clip_id FROM posts WHERE status = 'bundle_pending'"):
             self.spawn(self._deliver(row["clip_id"]))       # approved, but stopped before it was sent
         tasks += [asyncio.create_task(self._guard(f"worker{i}", self._worker)) for i in range(workers)]

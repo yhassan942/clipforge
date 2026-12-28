@@ -77,6 +77,7 @@ class PipelineCfg(BaseModel):
     job_timeout_s: int = 300           # a single clip job that runs longer is abandoned
     thread_pool: int = 48
     hold_retry_s: float = 60           # wait between tries for a moment the AI could not judge
+    resume_minutes: float = Field(240, ge=0)   # after a restart, waiting moments up to this old are still done (0 = none)
 
 
 class TranscribeCfg(BaseModel):
@@ -103,6 +104,7 @@ class RankCfg(BaseModel):
     timeout_s: float = 20
     daily_cost_cap_usd: float = 3.0
     send_frames: bool = True           # show the editor 8 stills from the moment
+    skip_kinds: list[Literal["funny", "rage", "drama", "skill", "other"]] = []   # kinds of moment never made into clips
 
 
 class RenderCfg(BaseModel):
@@ -129,6 +131,7 @@ class WorkersCfg(BaseModel):
 class StorageCfg(BaseModel):
     data_dir: str = "data"
     max_total_gb: float = 150
+    keep_decided: bool = True          # keep a small copy of the footage of clips you judged, for `clipforge eval --split mine`
     min_free_gb_alert: float = 75
 
 
