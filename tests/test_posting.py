@@ -232,7 +232,9 @@ def test_unknown_outcome_is_handed_to_the_owner_not_repeated(sup, yt):
     yt.sessions.clear()
     due(sup)
     sup.posting.run_one("youtube")
-    assert post(sup)["status"] == "failed" and len(yt.videos) == 1 and "YouTube Studio" in news(sup)
+    assert post(sup)["status"] == "unconfirmed" and len(yt.videos) == 1
+    text = news(sup)
+    assert "Not sure whether" in text and "!posts confirm" in text and "!posts repost" in text
 
 
 def test_a_rejected_clip_that_may_be_online_is_checked_not_dropped(sup, yt):

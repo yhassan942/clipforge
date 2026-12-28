@@ -72,7 +72,7 @@ async function tick(){
   const P=d.posting, set=(id,html)=>{if(shown[id]!==html){shown[id]=html;document.getElementById(id).innerHTML=html;}};    // only when changed: a rebuilt button loses the click
   document.getElementById('postmode').textContent=P.summary;
   set('postbtn',`<button class="${P.auto?'':'ok'}" onclick="act('/api/posting/auto?on=false')">Ask me</button><button class="${P.auto?'ok':''}" onclick="act('/api/posting/auto?on=true')">Auto-post</button><button class="${P.paused?'ok':'no'}" onclick="act('/api/posting/pause?on=${!P.paused}')">${P.paused?'Resume posting':'Pause all posting'}</button>`);
-  set('posts',P.rows.map(r=>`<tr><td>${esc(r.title)}</td><td>${esc(r.platform)}${r.auto?' <span class="muted">(auto)</span>':''}</td><td>${esc(r.note)}</td><td>${r.url?`<a style="color:#58a6ff" href="${esc(r.url)}" target="_blank" rel="noopener">open</a>`:''}${r.status==='failed'?`<button onclick="act('/api/posts/${r.id}/retry')">Try again</button>`:''}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No posts yet.</td></tr>');
+  set('posts',P.rows.map(r=>`<tr><td>${esc(r.title)}</td><td>${esc(r.platform)}${r.auto?' <span class="muted">(auto)</span>':''}</td><td>${esc(r.note)}</td><td>${r.url?`<a style="color:#58a6ff" href="${esc(r.url)}" target="_blank" rel="noopener">open</a>`:''}${r.status==='failed'?`<button onclick="act('/api/posts/${r.id}/retry')">Try again</button>`:''}${r.status==='unconfirmed'?`<button class="ok" onclick="act('/api/posts/${r.id}/settle?online=true')">It is up</button><button onclick="if(confirm('Did you look? If it is online, this posts it twice.'))act('/api/posts/${r.id}/settle?online=false')">Not there, post again</button>`:''}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No posts yet.</td></tr>');
   const L=d.learning, rules=(k,w)=>(L.rules[k]||[]).map(r=>`<p><b>${w}</b> ${esc(r.rule)} <span class="muted">(${r.support} clips for, ${r.against} against)</span></p>`).join('');
   document.getElementById('taste').innerHTML=`<p>You approved ${L.recent.approved} of the last ${L.recent.of} clips${L.before.of?`, and ${L.before.approved} of the ${L.before.of} before that`:''}.</p>`
     +(rules('wants','You like:')+rules('avoids','You reject:')||'<p>It needs at least 2 approved and 2 rejected clips to start.</p>');
@@ -165,6 +165,12 @@ def create_app(sup: "Supervisor") -> FastAPI:
     async def retry_post(post_id: int) -> dict:
         if not sup.posting.retry(post_id):
             raise HTTPException(409, "only a failed post can be tried again")
+        return {"ok": True}
+
+    @app.post("/api/posts/{post_id}/settle")
+    async def settle_post(post_id: int, online: bool) -> dict:
+        if not sup.posting.settle(post_id, online):
+            raise HTTPException(409, "that post is not waiting for an answer")
         return {"ok": True}
 
     @app.post("/api/sessions/{key}/clip")

@@ -1,17 +1,22 @@
 """Uploads clips to YouTube with the official Data API.
 
-EXPERIMENTAL: tested against a fake YouTube only, not yet with a real account.
-
 Google no longer forces uploads from unaudited API projects to private, so
 `publish.youtube_privacy` decides who can see them.
 
 An upload is a session with its own address. The address is saved before any
 video is sent, so after a restart YouTube is asked how much it already has, or
 whether the video is already finished, and the clip is never uploaded twice.
+
+Two read-only questions need the `youtube.readonly` permission: did YouTube
+accept the video once it was processed, and is a video whose upload was never
+confirmed on the channel after all. A login from before that permission was
+added still uploads; it only skips both questions.
 """
 from __future__ import annotations
 
+import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -22,7 +27,9 @@ from .publish import Posted, PostError
 from .util.log import get_logger
 
 log = get_logger("youtube")
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload", READ_SCOPE]
+API = "https://www.googleapis.com/youtube/v3"
 SECRETS = ROOT / "config" / "youtube_client_secret.json"
 TOKEN = ROOT / "config" / "youtube.token.json"
 START_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
@@ -32,6 +39,15 @@ LOGIN_STEP = "Run `clipforge youtube-connect` on the PC. The waiting posts then 
 
 def is_connected() -> bool:
     return TOKEN.exists()
+
+
+def can_check() -> bool:
+    """True when the login may also read, so an upload can be checked afterwards."""
+    try:
+        scopes = json.loads(TOKEN.read_text(encoding="utf-8")).get("scopes") or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    return READ_SCOPE in (scopes.split() if isinstance(scopes, str) else scopes)
 
 
 def connect() -> None:
@@ -57,7 +73,8 @@ def _access_token() -> str:
     from google.oauth2.credentials import Credentials
 
     try:
-        creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+        # With the permissions it was given: asking for more here would make Google refuse it.
+        creds = Credentials.from_authorized_user_file(str(TOKEN))
         if not creds.valid:
             creds.refresh(Request())
             save_token(TOKEN, creds.to_json())
@@ -126,8 +143,7 @@ def upload(clip: dict, caption: str, *, privacy: str, state: dict, save: Callabl
             if reply.status_code in (404, 410):
                 if state.get("last_part"):
                     # YouTube had the whole file and forgot the session: it may be up.
-                    raise PostError("stop", "YouTube got the whole video but never confirmed it",
-                                    "Look in YouTube Studio. If the video is not there, retry it.")
+                    raise PostError("unsure", "YouTube got the whole video but never confirmed it")
                 state = {}
             elif reply.status_code in (200, 201):
                 return _posted(reply)
@@ -167,6 +183,64 @@ def upload(clip: dict, caption: str, *, privacy: str, state: dict, save: Callabl
         raise PostError("retry", f"the connection to YouTube broke ({type(exc).__name__})") from exc
 
 
+# What YouTube says about a video it did not keep, in plain words.
+REFUSED = {"duplicate": "it is a duplicate of another video", "length": "it is too long",
+           "claim": "of a copyright claim", "copyright": "of copyright", "inappropriate": "it breaks the content rules",
+           "termsOfUse": "it breaks the terms of use", "uploaderAccountClosed": "the account is closed",
+           "uploaderAccountSuspended": "the account is suspended", "codec": "it cannot read the video format",
+           "conversion": "it could not convert the video", "emptyFile": "the file was empty",
+           "invalidFile": "the file is not a video", "tooSmall": "the file is too small",
+           "uploadAborted": "the upload was cut off", "trademark": "of a trademark"}
+
+
+def _read(what: str, params: dict, http: httpx.Client | None) -> list[dict]:
+    """One read-only question. Asking twice can never post anything."""
+    try:
+        reply = (http or httpx).get(f"{API}/{what}", params=params, timeout=30,
+                                    headers={"Authorization": f"Bearer {_access_token()}"})
+    except httpx.HTTPError as exc:
+        raise PostError("retry", f"the connection to YouTube broke ({type(exc).__name__})") from exc
+    if reply.status_code != 200:
+        raise _error(reply)
+    try:
+        return reply.json().get("items") or []
+    except (ValueError, AttributeError) as exc:
+        raise PostError("retry", "YouTube's answer could not be read") from exc
+
+
+def check(video_id: str, http: httpx.Client | None = None) -> tuple[str, str]:
+    """("processing" | "ok" | "refused", why) for a video that was uploaded."""
+    items = _read("videos", {"part": "status,processingDetails", "id": video_id}, http)
+    if not items:
+        return "refused", "it is no longer on the channel"
+    status = items[0].get("status") or {}
+    if status.get("uploadStatus") in ("rejected", "failed", "deleted"):
+        why = status.get("rejectionReason") or status.get("failureReason") or status["uploadStatus"]
+        return "refused", REFUSED.get(why, why)
+    working = (items[0].get("processingDetails") or {}).get("processingStatus") == "processing"
+    if status.get("uploadStatus") == "processed" or not working:
+        return "ok", ""
+    return "processing", ""
+
+
+def find(clip: dict, since: float, http: httpx.Client | None = None) -> str:
+    """The id of a video with this clip's title, put on the channel after `since`, or ""."""
+    mine = _read("channels", {"part": "contentDetails", "mine": "true"}, http)
+    if not mine:
+        return ""
+    title = " ".join(build_metadata(clip, "", "private")["snippet"]["title"].split())
+    for item in _read("playlistItems", {"part": "snippet", "maxResults": "50",
+                                        "playlistId": mine[0]["contentDetails"]["relatedPlaylists"]["uploads"]}, http):
+        shown = item.get("snippet") or {}
+        try:
+            at = datetime.fromisoformat(str(shown.get("publishedAt")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if at >= since - 60 and " ".join(str(shown.get("title")).split()) == title:
+            return (shown.get("resourceId") or {}).get("videoId", "")
+    return ""
+
+
 def _received(reply: httpx.Response) -> int:
     """How many bytes YouTube has: "bytes=0-999" means 1000."""
     last = reply.headers.get("range", "").rpartition("-")[2]
@@ -176,8 +250,12 @@ def _received(reply: httpx.Response) -> int:
 def _posted(reply: httpx.Response) -> Posted:
     data = reply.json()
     log.info("uploaded to YouTube: %s", data["id"])
-    return Posted(f"https://www.youtube.com/shorts/{data['id']}", data["id"],
+    return Posted(link(data["id"]), data["id"],
                   (data.get("status") or {}).get("privacyStatus", ""))
+
+
+def link(video_id: str) -> str:
+    return f"https://www.youtube.com/shorts/{video_id}"
 
 
 def studio_link(url: str) -> str:

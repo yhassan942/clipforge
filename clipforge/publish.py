@@ -87,7 +87,8 @@ class Posted:
 class PostError(Exception):
     """An upload that did not work, and what the owner can do about it.
     kind: "retry" (try again later), "wait" (a platform limit: try much later),
-    "login" (connect the account again) or "stop" (trying again will not help)."""
+    "login" (connect the account again), "stop" (trying again will not help) or
+    "unsure" (it may be online: only the owner may send it again)."""
 
     def __init__(self, kind: str, message: str, step: str = ""):
         super().__init__(message[:400])

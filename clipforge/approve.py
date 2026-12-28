@@ -330,7 +330,9 @@ class ApprovalBot(discord.Client):
             else f"**Post this to {names[0]}** (clip {clip['id']})." if names else f"Clip {clip['id']}."
         for p in queued:
             name = NAMES[p["platform"]]
-            if p["status"] != "posted":
+            if p["status"] == "unconfirmed":
+                head += f"\n{name}: it may already be up. Check the account, then use `!posts confirm` or `!posts repost`."
+            elif p["status"] != "posted":
                 head += f"\n{name}: in the queue, I will tell you when it is up."
             elif p["privacy"] == "private":
                 head += f"\n{name}: already up as private. Make it public: {studio_link(p['url'])}"

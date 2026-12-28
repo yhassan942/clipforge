@@ -151,6 +151,9 @@ class PublishCfg(BaseModel):
     auto_window: int = 30              # auto-posts stay private until auto_needed of the
     auto_needed: int = 27              # last auto_window clips at that score were approved,
     auto_floor: float = 0.8            # and go private again below this share
+    # Only for posts made without the owner. 0 = no limit.
+    auto_per_day: dict[str, int] = {"youtube": 6, "instagram": 6}
+    auto_gap_minutes: float = Field(60, ge=0)
     dashboard_port: int = 8000
 
 

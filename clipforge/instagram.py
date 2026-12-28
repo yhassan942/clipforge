@@ -35,6 +35,11 @@ def is_connected() -> bool:
     return TOKEN.exists()
 
 
+def can_check() -> bool:
+    """`upload` already waits until Instagram has processed the video."""
+    return False
+
+
 def connect(app_id: str, app_secret: str, user_token: str, http: httpx.Client | None = None) -> str:
     """Turn a short login token into a lasting Page token and save it with the
     account's id. The app secret is used once and not kept. Returns the username."""
@@ -121,8 +126,8 @@ def upload(clip: dict, caption: str, *, privacy: str = "public", state: dict, sa
             status = found.get("status_code")
             if status == "PUBLISHED":           # an earlier try got through, and only its answer was lost
                 return Posted(f"https://www.instagram.com/{username}/", "", "public")
-            if status == "FINISHED":
-                break
+            if status == "FINISHED" and not state.get("last_part"):
+                break                           # after a lost answer it may be publishing right now: only look
             if status in ("ERROR", "EXPIRED"):
                 save({})
                 raise PostError("retry", f"Instagram could not process the video ({found.get('status') or status})")
@@ -131,10 +136,22 @@ def upload(clip: dict, caption: str, *, privacy: str = "public", state: dict, sa
                     check()
                     sleep(1)
         else:
+            if state.get("last_part"):
+                raise PostError("unsure", "Instagram was told to publish it but never confirmed")
             raise PostError("retry", "Instagram is still processing the video")
         check()
         save({**state, "last_part": True})      # from here on it may be up, whatever happens to us
-        media = _json(http.post(f"{GRAPH}/{me}/media_publish", headers=auth, data={"creation_id": box}))["id"]
+        reply = http.post(f"{GRAPH}/{me}/media_publish", headers=auth, data={"creation_id": box})
+        try:
+            media = _json(reply)["id"]
+        except PostError:
+            # Instagram sometimes says no and publishes anyway, so ask before believing it.
+            now = _json(http.get(f"{GRAPH}/{box}", headers=auth, params={"fields": "status_code"})).get("status_code")
+            if now == "PUBLISHED":
+                return Posted(f"https://www.instagram.com/{username}/", "", "public")
+            if now == "FINISHED":
+                save(state)                     # still waiting to be published, so it is not up
+            raise
     except httpx.HTTPError as exc:
         raise PostError("retry", f"the connection to Instagram broke ({type(exc).__name__})") from exc
     except KeyError as exc:

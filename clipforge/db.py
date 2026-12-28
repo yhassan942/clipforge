@@ -79,8 +79,10 @@ class Database:
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE posts ADD COLUMN {column} {ddl}")
         # The database itself refuses a second live post of one clip on one platform.
-        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_post ON posts (clip_id, platform) "
-                          "WHERE status IN ('queued', 'uploading', 'needs_login', 'posted')")
+        # "unconfirmed" counts: it may be online.
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_live_post ON posts (clip_id, platform) "
+                          "WHERE status IN ('queued', 'uploading', 'needs_login', 'processing', 'unconfirmed', 'posted')")
+        self.conn.execute("DROP INDEX IF EXISTS one_post")      # the same rule from before those two states
         self.conn.commit()
         self.lock = threading.Lock()
 

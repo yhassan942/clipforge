@@ -121,4 +121,6 @@ publish:
   auto_needed: 27                # auto-posts stay private until you approved this many
   auto_window: 30                # of the last this many clips at that score
   auto_floor: 0.8                # below this share they go private again
+  auto_per_day: {youtube: 6, instagram: 6}   # most posts without you in 24 hours, per platform (0 = no limit)
+  auto_gap_minutes: 60           # and this long between them. Clips you approve are never held back
   dashboard_port: 8000

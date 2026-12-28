@@ -103,7 +103,7 @@ class Supervisor:
             bundle = await asyncio.to_thread(make_bundle, clip, self.cfg)
             posts = self.db.query("SELECT * FROM posts WHERE clip_id = ?", (clip_id,))
             await self.bot.send_bundle(clip, bundle, [p for p in posts if p["status"] == "bundle_pending"],
-                                       [p for p in posts if p["status"] in ("queued", "uploading", "needs_login", "posted")])
+                                       [p for p in posts if p["status"] in ("queued", "uploading", "needs_login", "processing", "unconfirmed", "posted")])
         except Exception as exc:
             log.exception("delivery failed for clip %d: %s", clip_id, exc)
             if not await self.bot.notify(f"Could not send you clip {clip_id}: {exc}.\n"
@@ -115,6 +115,7 @@ class Supervisor:
         """One post at a time per platform. The upload runs in a thread."""
         self.posting.recover(platform)
         while True:
+            await asyncio.to_thread(self.posting.check_one, platform)
             await asyncio.to_thread(self.posting.run_one, platform)
             await asyncio.sleep(POSTING_POLL_S)
 
@@ -346,6 +347,11 @@ class Supervisor:
             if word.lower() == "retry":
                 ok = number.strip().isdigit() and self.posting.retry(int(number))
                 return f"Post {number.strip()} is back in the queue." if ok else "Usage: `!posts retry <number>`, for a failed post."
+            if word.lower() in ("confirm", "repost"):
+                there = word.lower() == "confirm"
+                if not (number.strip().isdigit() and self.posting.settle(int(number), there)):
+                    return f"Usage: `!posts {word.lower()} <number>`, for an unconfirmed post."
+                return f"Post {number.strip()} is " + ("marked as online." if there else "back in the queue.")
             lines = [f"{r['id']}. {r['platform']}, clip {r['clip_id']}{' (auto)' if r['auto'] else ''}: {r['note']} · {(r['title'] or '')[:50]}"
                      for r in self.posting.rows()]
             return self.posting.summary() + "\n" + ("\n".join(lines) or "No posts yet.")
