@@ -63,10 +63,11 @@ class SignalsCfg(BaseModel):
 
 class EditCfg(BaseModel):
     jump_cuts: bool = True             # remove dead air
-    cold_open: bool = True             # flash the payoff in the first second
+    cold_open: bool = True             # flash the payoff first, when it is visual and spoils nothing
     zoom_on_payoff: bool = True
     min_pause_s: float = 0.6
     max_removed_share: float = 0.4
+    max_still_s: float = 5.0           # change the zoom a little when nothing else has changed for this long (0 = never)
 
 
 class PipelineCfg(BaseModel):

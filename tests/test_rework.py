@@ -459,7 +459,8 @@ def test_full_view_layout_and_face_remap():
     assert remap_face((0.7, 0.05, 0.2, 0.3), (0.125, 0.0, 0.75, 1.0)) == pytest.approx((0.7667, 0.05, 0.2333, 0.3), abs=1e-3)
     graph = video_filter("FACECAM_FIT", 1920, 1080, cam, None, content=(0.125, 0.0, 0.75, 1.0))
     assert "[raw]crop=1440:1080:240:0[scr]" in graph       # bars cut off the screen part...
-    assert "[cam]crop=546:324:1262:54" in graph            # ...the cam is cut from the full frame
+    # ...the cam is cut from the full frame, and never past the webcam's own border (x 1344 to 1728).
+    assert "[cam]crop=384:226:1344:102" in graph
     assert "force_original_aspect_ratio=decrease" in graph        # the whole screen, not a slice
 
 

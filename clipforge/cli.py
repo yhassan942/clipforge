@@ -218,6 +218,23 @@ def eval_command(
                                     gate_only=gate_only))))
 
 
+@app.command("framing")
+def framing_command(only: list[str] = typer.Argument(None, help="Names of single moments; all when left out.")) -> None:
+    """Render the 10 framing test moments, check them and make a contact sheet. Repeat runs are free."""
+    from .db import Database
+    from .framing_set import run
+
+    cfg = get_config()
+    setup_logging(cfg.path("logs"))
+    result = asyncio.run(run(cfg, Database(cfg.path("clipforge.db")), only or None))
+    for r in result["rows"]:
+        typer.echo(f"{'OK    ' if not r['problems'] else 'FAILED'} {r['name']:20} {r['layout']:14} {r['why']}"
+                   + (f" | {', '.join(r['problems'])}" if r["problems"] else ""))
+    u = result["usage"]
+    typer.echo(f"{sum(not r['problems'] for r in result['rows'])} of {len(result['rows'])} pass. "
+               f"{u['calls']} new AI calls, {u['cached']} from the cache.\n{result['sheet']}")
+
+
 @app.command("youtube-connect")
 def youtube_connect() -> None:
     """Log in to YouTube once so approved clips upload automatically."""

@@ -165,7 +165,7 @@ def test_ai_off_renders_nothing_and_transcribes_once(sup, tmp_path, monkeypatch,
     src = make_source(tmp_path / "x.mp4")
     heard, rendered = [], []
     monkeypatch.setattr(process_mod, "transcribe", lambda p: heard.append(1) or Transcript())
-    monkeypatch.setattr(process_mod, "render_clip", lambda *a, **k: rendered.append(1))
+    monkeypatch.setattr(process_mod, "compose", lambda *a, **k: rendered.append(1))
     job = make_job(sup, tmp_path, hype_peak=99, strong=True, force=force)
     job.snapshot_path = src
     run_worker(sup, job, lambda: sup.stats["held"] >= 3, timeout=30)
@@ -195,10 +195,13 @@ def test_replay_with_ai_off_renders_nothing(sup, tmp_path, monkeypatch):
 @needs_ffmpeg
 def test_editor_full_view_choice_is_used(sup, api, tmp_path):
     from clipforge.render.facecam import FaceResult
+    from clipforge.render.framing import plan_framing
+    from clipforge.util import ffmpeg as ff
     result = ask(make_ctx(tmp_path), sup)
-    _, full, by = asyncio.run(process_mod.choose_framing(make_source(tmp_path / "s.mp4"), 0, 5,
-                                                         FaceResult("none"), result))
-    assert (full, by) == (True, "editor")
+    frames = ff.gray_frames(make_source(tmp_path / "s.mp4"), duration=5, fps=2, size=(320, 180))
+    webcam = FaceResult("box", box=(0.0, 0.0, 0.25, 0.3), face=(0.1, 0.1, 0.05, 0.1))
+    framing = plan_framing(frames, webcam, editor=process_mod._editor_framing(result))
+    assert (framing.full, framing.by) == (True, "editor")
 
 
 # ---- on-screen text, measured in rendered pixels ------------------------------------

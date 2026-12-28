@@ -7,6 +7,9 @@ Three edits make a raw stream moment feel like a short:
   the crash), then the clip plays from the setup. Viewers decide in about a
   second whether to keep watching, so they see why they should.
 - Zoom on payoff: a quick punch-in when the payoff lands.
+- Beats: when nothing has changed on screen for a few seconds, a small change
+  of zoom at the end of a sentence. Three styles, so clips do not all look the
+  same; the same clip always gets the same one.
 
 `plan_edit` is pure (no ffmpeg), so it is easy to test. The renderer turns the
 pieces into one filter graph, and `map_words` moves caption timings onto the
@@ -23,6 +26,9 @@ COLD_ZOOM = 1.1
 PAD = 0.15                    # speech kept either side of a cut, so words are not clipped
 PROTECT_BEFORE, PROTECT_AFTER = 1.0, 2.0
 COLD_BEFORE, COLD_AFTER = 0.3, 1.5
+MIN_BEAT = 1.6                # no two changes closer together than this
+# Zoom levels to step through, one per beat. Never as close as the payoff zoom.
+STYLES = {"in_out": (1.06, 1.0), "steps": (1.04, 1.08, 1.0), "late": (1.0, 1.07, 1.0, 1.05)}
 MIN_SETUP_FOR_COLD = 6.0      # a cold open only helps when the payoff is not already near the start
 
 
@@ -122,6 +128,49 @@ def plan_edit(start: float, end: float, words: list[Word], quiet: list[tuple[flo
                                COLD_ZOOM, "cold"))
 
     return [Piece(round(p.src_a, 3), round(p.src_b, 3), p.zoom, p.source) for p in pieces if p.length >= 0.1]
+
+
+def pick_style(seed: str) -> str:
+    return list(STYLES)[sum(seed.encode()) % len(STYLES)]
+
+
+def add_beats(pieces: list[Piece], words: list[Word], *, max_still: float, style: str = "in_out",
+              max_zoom: float = 1.08) -> list[Piece]:
+    """Split stretches where nothing changes for `max_still` seconds, at the end
+    of a sentence or in a pause, and change the zoom a little there. The zooms
+    already in the plan stay as they are. Plays the same footage in the same order."""
+    levels = [min(z, max_zoom) for z in STYLES[style]]
+    if max_still <= 0 or max(levels) <= 1.001:
+        return pieces
+    # A change right after a word ends, best after a sentence, else in the longest pause.
+    breaks = [(b.start - a.end + (2.0 if a.w.rstrip().endswith((".", "?", "!")) else 0.0), (a.end + b.start) / 2)
+              for a, b in zip(words, words[1:]) if b.start >= a.end]
+    out: list[Piece] = []
+    step, zoom, still = 0, 1.0, 0.0            # still: seconds since the picture last changed
+    for p in pieces:
+        if p.source != "main" or p.zoom > 1.001:
+            out.append(p)
+            still, zoom = 0.0, 1.0
+            continue
+        cursor = p.src_a
+        if out and out[-1].source == "main":
+            still = 0.0                         # a cut or a zoom just changed the picture
+        while p.src_b - cursor + still > max_still:
+            lo, hi = cursor + max(0.0, MIN_BEAT - still), min(cursor + max_still - still, p.src_b - 0.8)
+            if hi <= lo:
+                break
+            good = [(w, t) for w, t in breaks if lo <= t <= hi]
+            at = max(good)[1] if good else hi
+            out.append(Piece(round(cursor, 3), round(at, 3), zoom))
+            nxt = levels[step % len(levels)]
+            step += 1
+            if abs(nxt - zoom) < 0.01:          # it has to look different
+                nxt = levels[step % len(levels)]
+                step += 1
+            cursor, zoom, still = at, nxt, 0.0
+        out.append(Piece(round(cursor, 3), p.src_b, zoom))
+        still += p.src_b - cursor
+    return [p for p in out if p.length >= 0.1]
 
 
 def output_duration(pieces: list[Piece]) -> float:

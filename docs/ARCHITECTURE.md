@@ -56,8 +56,9 @@ flowchart TB
 | +5–10 | worker | Transcribes the snapshot (word timestamps); picks a word-aligned first cut; quality flags |
 | +1 | worker | Grabs 8 JPEG stills |
 | +5–15 | worker | AI triage, then a judge for survivors (nine frames around the payoff). Code checks the proof and the cut, and computes the score |
-| +1 | worker | Quiet intervals → edit plan; content box → layout; facecam |
+| +3–5 | worker | AI note on what must stay visible; quiet intervals → edit plan; webcam border and crop position → layout |
 | +10–25 | worker | One ffmpeg render (NVENC), then a 720p preview |
+| +4 | worker | Checks the finished clip; one more render as the whole screen if a crop failed |
 | ~60–90 | bot | Posted to Discord with the evidence, the summary, a preview and buttons |
 
 An **Approve** sends the file and caption to the owner and puts the clip in the posting queue for each connected platform. A **Reject** asks for a reason and offers a text box for the owner's own words, which trigger a new round of learning. Both are stored and shown to the editor on future decisions.

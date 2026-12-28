@@ -235,12 +235,18 @@ def test_no_ai_means_no_verdict_even_for_very_strong_signals():
 # ---- layout ----
 
 def test_classify_faces():
-    corner = [(0.80 + 0.005 * (i % 3), 0.70, 0.06, 0.10) for i in range(12)]
-    result = classify_faces(corner, 16)
+    # Stage 4: faces come per frame, and a webcam also needs its straight border.
+    rng = np.random.default_rng(1)
+    blocks = np.repeat(np.repeat(rng.integers(0, 256, (16, 11, 18), dtype=np.uint8), 40, axis=1), 40, axis=2)
+    video = np.array([b[7 * i % 40:, 11 * i % 40:][:360, :640] for i, b in enumerate(blocks)])       # nothing stays put
+    webcam = video.copy()
+    webcam[:, 216:, 448:] = rng.integers(60, 70, (16, 144, 192), dtype=np.uint8)
+    corner = [[(0.80 + 0.005 * (i % 3), 0.70, 0.06, 0.10)] for i in range(12)]
+    result = classify_faces(corner + [[]] * 4, webcam)
     assert result.kind == "box" and result.box[0] + result.box[2] <= 1.0
-    big = [(0.40, 0.25, 0.22, 0.38)] * 12
-    assert classify_faces(big, 16).kind == "fullcam"
-    assert classify_faces(corner[:2], 16).kind == "none"
+    big = [[(0.40, 0.25, 0.22, 0.38)]] * 12
+    assert classify_faces(big + [[]] * 4, video).kind == "fullcam"
+    assert classify_faces(corner[:2] + [[]] * 14, webcam).kind == "none"
 
 
 def test_layout_choice_and_filters():

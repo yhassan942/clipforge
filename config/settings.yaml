@@ -45,10 +45,11 @@ signals:                         # what counts as evidence. Chat speed alone nev
 
 edit:
   jump_cuts: true                # cut dead air
-  cold_open: true                # flash the payoff in the first second
+  cold_open: true                # flash the payoff in the first second, only when it is visual and spoils nothing
   zoom_on_payoff: true
   min_pause_s: 0.6
   max_removed_share: 0.4
+  max_still_s: 5                 # change the zoom a little when nothing else has changed for this long (0 = never)
 
 pipeline:
   max_job_age_minutes: 15        # stale moments are skipped and reported, never silently

@@ -7,6 +7,7 @@ outlines, boxes, fades and exact positions. The canvas is 1080x1920.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from ..pipeline.transcribe import Word
 from .textfit import fit
@@ -18,16 +19,62 @@ HOOK_SECONDS = 2.5
 CONTEXT_SECONDS = 2.2
 
 CENTER_X = 540
+TOP_OF_SCREEN = 650             # facecam layouts: below the seam at y=640
 
 # Instagram covers about the top 250px and the bottom 350px, so all text stays
 # between y=250 and y=1570. The facecam layouts have the streamer's face in the
 # top 640px, so their text starts below it.
-CAPTION_Y = {"FACECAM_SPLIT": 745, "FACECAM_FIT": 760, "GAMEPLAY_BLUR": 1250, "FULLCAM": 1250}   # center
+CAPTION_Y = {"FACECAM_SPLIT": 745, "FACECAM_FIT": 760, "GAMEPLAY_BLUR": 1360, "FULLCAM": 1250}   # center
 CARD_TOP = {"FACECAM_SPLIT": 660, "FACECAM_FIT": 660, "GAMEPLAY_BLUR": 270, "FULLCAM": 270}      # top edge
 CAPTION_Y_UNDER_CARD = 920      # facecam layouts, while the hook or context card shows
 
+SAFE_TOP, SAFE_BOTTOM = 250, 1570
+CAP_HALF = 86                   # half the height of a two-line caption
+CARD_ROOM = 150                 # height of a two-line hook
+
 # (font size, outline or box padding) per style.
 CAP, HOOK, CTX = (78, 8), (58, 14), (40, 10)
+
+
+@dataclass(frozen=True)
+class TextPlace:
+    caption_y: int                  # center of the captions
+    card_top: int                   # top edge of the hook and context cards
+    caption_y_under_card: int       # captions while a card shows
+
+
+def place_text(layout: str, keep_clear: list[tuple[float, float]] | None = None) -> TextPlace:
+    """Where the text goes so that it covers no face. `keep_clear` holds the top
+    and bottom (pixels) of what must not be covered. With no free place the
+    layout's usual one is used, and the render check says so."""
+    usual_cap, usual_card = CAPTION_Y.get(layout, 1250), CARD_TOP.get(layout, 270)
+    facecam = layout.startswith("FACECAM")
+    under = CAPTION_Y_UNDER_CARD if facecam else usual_cap
+    busy = [(a - 10, b + 10) for a, b in keep_clear or []]
+
+    def free(top: float, bottom: float, also: list[tuple[float, float]] = []) -> bool:
+        return all(bottom <= a or top >= b for a, b in busy + also)
+
+    def pick(usual: int, before: int, after: int, also: list[tuple[float, float]] = []) -> int | None:
+        """The free place nearest to the usual one. The text spans y-before to y+after."""
+        top = TOP_OF_SCREEN if facecam else SAFE_TOP
+        for y in sorted(range(top + before + 10, SAFE_BOTTOM - after + 1, 10), key=lambda y: abs(y - usual)):
+            if free(y - before, y + after, also):
+                return y
+        return None
+
+    cap = usual_cap if free(usual_cap - CAP_HALF, usual_cap + CAP_HALF) else pick(usual_cap, CAP_HALF, CAP_HALF)
+    cap = usual_cap if cap is None else cap
+    taken = [] if facecam else [(cap - CAP_HALF, cap + CAP_HALF)]
+    card = usual_card if free(usual_card, usual_card + CARD_ROOM, taken) else pick(usual_card, 0, CARD_ROOM, taken)
+    card = usual_card if card is None else card
+    if facecam:
+        spot = [(card, card + CARD_ROOM)]
+        if not free(under - CAP_HALF, under + CAP_HALF, spot):
+            under = pick(under, CAP_HALF, CAP_HALF, spot) or under
+    else:
+        under = cap
+    return TextPlace(cap, card, under)
 
 
 def ass_time(seconds: float) -> str:
@@ -106,11 +153,11 @@ def _card(text: str, font: str, style: tuple[int, int], top: int) -> tuple[str, 
 
 def build_ass(words: list[Word], *, clip_start: float, clip_end: float, layout: str,
               hook_text: str = "", context_text: str = "", font: str = "Arial Black", highlight: str = "#FFE600",
-              censor: str = "none", glossary: dict[str, str] | None = None) -> str:
+              censor: str = "none", glossary: dict[str, str] | None = None, place: TextPlace | None = None) -> str:
     """Return the full .ass file text. Word times are in snapshot seconds and
     are shifted so the clip starts at zero."""
-    caption_y = CAPTION_Y.get(layout, 1250)
-    card_top = CARD_TOP.get(layout, 270)
+    place = place or place_text(layout)
+    caption_y, card_top = place.caption_y, place.card_top
     card_end = 0.0      # when the last card disappears
     hi = ass_color(highlight)
     header = f"""[Script Info]
@@ -160,7 +207,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         size, split = fit([_escape(w.w.upper()) for w in chunk], font, *CAP)
         # Decided per chunk, so a caption never jumps while it is being read.
         under_card = layout.startswith("FACECAM") and max(0.0, chunk[0].start) < card_end
-        y = CAPTION_Y_UNDER_CARD if under_card else caption_y
+        y = place.caption_y_under_card if under_card else caption_y
         for wi, word in enumerate(chunk):
             start = max(0.0, word.start)
             end = chunk[wi + 1].start if wi + 1 < len(chunk) else chunk_end

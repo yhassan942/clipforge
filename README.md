@@ -33,7 +33,7 @@ For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - **Requires evidence before clipping.** A spike is only a candidate. A clip goes ahead only when independent signals agree: viewers clipping it themselves, the streamer saying "clip that" or reacting out loud, chat actually laughing, a voice spike, a sharp change on screen.
 - **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
 - **Writes the post.** A separate AI call writes the hook, title and a caption in one of five styles, plus hashtags on the clip's topic. Code rejects made-up numbers and names, banned phrases and half sentences, then adds reach tags such as `#fyp` within each platform's limit (5 on TikTok and Instagram, up to 12 on YouTube). All of it can be edited in Discord.
-- **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
+- **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff when that spoils nothing, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
 - **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Edit words and Reject buttons. Rejections carry a reason, which you can explain in your own words, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
 - **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with retries and no posting limit of its own (YouTube and Instagram have theirs; posts over it wait). A restart in the middle of an upload neither loses the post nor makes it twice. For TikTok, Facebook and X you get the file and caption to post by hand. Both uploaders are experimental: tested against fake platforms, not yet with real accounts.
 - **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
@@ -105,10 +105,12 @@ Whisper transcribes every 10-second segment of every stream, so the system can h
 The editor (DeepSeek, through the OpenAI-compatible SDK) works in two calls. A short triage call drops clear misses. Survivors go to a judge, which sees up to nine frames around the payoff, argues for and against the clip, and must back its claim with a quote or a frame that code can check. Each call gets one contact sheet of frames, the transcript with timestamps, two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. The judge returns validated JSON: verdict, ratings, cut points, payoff second, framing, title, hook and hashtags. Code computes the score from the ratings, applies a minimum to each, and stores a reason for every rejection. If a call fails, it is retried once with the frames. If there is still no verdict, the moment is held and retried until it goes stale; nothing is rendered without one. A daily cost cap is enforced from logged token usage.
 
 ### 6. Editing as a pure function compiled to one ffmpeg graph
-`plan_edit()` takes the cut, the word timings, the quiet intervals (50 ms RMS against the clip's own median) and the payoff second, and returns an ordered list of pieces. It cuts gaps that are both wordless and quiet, so a scream is never cut. It protects the payoff, removes at most 40% of the clip, adds a cold open when the setup is longer than six seconds, and adds a punch-in zoom on the payoff. Because it is pure, it is unit-tested without ffmpeg. The renderer then compiles the plan into a single `filter_complex`: layout once per input, `split`/`trim` per piece, 10 ms audio fades at every cut, `concat`, subtitles, then `loudnorm`. The cold open reads its own copy of the input, so `split` never has to buffer out-of-order frames. Caption timings are remapped onto the edited timeline.
+`plan_edit()` takes the cut, the word timings, the quiet intervals (50 ms RMS against the clip's own median) and the payoff second, and returns an ordered list of pieces. It cuts gaps that are both wordless and quiet, so a scream is never cut. It protects the payoff, removes at most 40% of the clip, adds a cold open when the setup is longer than six seconds and the payoff is visual and spoils nothing, and adds a punch-in zoom on the payoff. `add_beats()` then changes the zoom a little, between words, wherever nothing has changed for five seconds. Because it is pure, it is unit-tested without ffmpeg. The renderer then compiles the plan into a single `filter_complex`: layout once per input, `split`/`trim` per piece, 10 ms audio fades at every cut, `concat`, subtitles, then `loudnorm`. The cold open reads its own copy of the input, so `split` never has to buffer out-of-order frames. Caption timings are remapped onto the edited timeline.
 
 ### 7. Vertical framing that never hides the content
-Facecams are located with OpenCV, and there are four layouts: facecam over gameplay, facecam over the full screen, full frame over a blur, and a face-centred crop. Before laying out, `content_box()` finds flat bars around the picture (black or any solid colour, such as a 4:3 game or a screen-share window) and crops them away. A screen share that a centre crop would cut off is detected, either by the AI editor from the frames or by a still-and-text-heavy heuristic, and gets the whole-screen layout. The facecam is always cut from the full frame, so a cam sitting in a black bar is never lost.
+Faces come from YuNet, a 230 KB model that ships with the project and runs on the CPU. The webcam's real border is found from the straight edges around the face that stay put while everything else moves; when that is not clear, the whole screen shows. There are four layouts: facecam over gameplay, facecam over the full screen, full frame over a blur, and a face-centred crop. Before laying out, `content_box()` finds flat bars around the picture (black or any solid colour, such as a 4:3 game or a screen-share window) and crops them away. One small AI call, separate from the judge, says what must stay visible. The crop is placed on it, or on the movement when there is no answer, and a clip where it does not fit gets the whole-screen layout. The facecam is always cut from the full frame, so a cam sitting in a black bar is never lost.
+
+Every finished clip is then checked: text inside the safe area and off the faces, the streamer's face in the frame, nothing important cropped off, no frozen picture, no missing sound. A crop that fails is rendered again as the whole screen. What is still wrong is shown on the clip in Discord and stops it from posting by itself. `clipforge framing` runs the same path on ten saved moments and makes a contact sheet.
 
 ### 8. Built to run unattended for hours
 - **Cheap motion detection.** Motion is computed from keyframes only (`-skip_frame nokey`), about 50× cheaper than a full 1080p60 decode, which had been pegging the CPU.
@@ -227,14 +229,17 @@ clipforge/
 │   ├── process.py       Moment → finished clip, end to end
 │   ├── transcribe.py    faster-whisper with GPU priority and CPU fallback
 │   ├── rank.py          Multimodal AI editor, JSON validation, no verdict without frames
+│   ├── look.py          What must stay visible when the clip is cropped
 │   ├── package.py       Hook, title, caption and hashtags, checked in code
 │   ├── window.py        Word-aligned cut selection
 │   └── quality.py       Frozen/black screen and silence checks
 ├── render/
 │   ├── edit.py          Pure edit planner: jump cuts, cold open, zoom; caption remapping
-│   ├── framing.py       Content-box (bar) detection and screen-share detection
-│   ├── facecam.py       Facecam location (OpenCV)
+│   ├── framing.py       Bars around the picture, crop position, choice of layout
+│   ├── facecam.py       Faces and the webcam's real border (YuNet, OpenCV)
 │   ├── captions.py      ASS karaoke captions, hook and context cards
+│   ├── compose.py       Framing, edit, text, render and check of one clip
+│   ├── check.py         Automatic checks of the finished clip
 │   └── render.py        Layouts and the single-graph ffmpeg renderer
 ├── approve.py           Discord bot: review buttons, trims, re-layout, commands
 ├── dashboard.py         FastAPI local dashboard
@@ -272,3 +277,5 @@ Clips are made from other creators' streams. Follow each platform's terms and th
 MIT. See [LICENSE](LICENSE).
 
 Built by [Youssef Hassan](https://github.com/yhassan942).
+
+The face model in `clipforge/models` is YuNet from the OpenCV model zoo, MIT licensed; its license is next to it.

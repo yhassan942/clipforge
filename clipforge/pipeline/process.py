@@ -15,14 +15,11 @@ from pathlib import Path
 
 from ..config import Config
 from ..db import Database
-from ..render.captions import build_ass
-from ..render.facecam import detect_facecam
-from ..render.framing import FULL, content_box, needs_full_view
-from ..render.edit import map_words, output_duration, pieces_from_json, plan_edit
-from ..render.render import choose_layout, render_clip
+from ..render.compose import compose
+from ..render.edit import pieces_from_json, plan_edit
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
-from . import package
+from . import look, package
 from .quality import FLAG_PENALTY, check_quality
 from .rank import Example, NotJudged, RankContext, RankResult, example_lines, rank
 from .taste import EXPLORE, about_taste, why_rejected, adjustment as taste_points, load as load_taste, notes as taste_notes, tag as tag_clip
@@ -138,32 +135,21 @@ def payoff_times(duration: float, payoff: float) -> list[float]:
 
 
 async def build_edit(snapshot: Path, start: float, end: float, words: list[Word], payoff: float | None,
-                     cfg: Config) -> list:
-    """Plan jump cuts, cold open and zoom for [start, end]."""
+                     cfg: Config, note: dict | None = None) -> list:
+    """Plan jump cuts, cold open and zoom for [start, end]. The payoff is shown
+    first only when it is something to see and does not spoil the clip."""
     e = cfg.settings.edit
     quiet: list[tuple[float, float]] = []
     if e.jump_cuts:
         rel = await asyncio.to_thread(ff.quiet_intervals, snapshot, start=start, duration=end - start)
         quiet = [(start + a, start + b) for a, b in rel]
-    return plan_edit(start, end, words, quiet, payoff, jump_cuts=e.jump_cuts, cold_open=e.cold_open,
+    return plan_edit(start, end, words, quiet, payoff, jump_cuts=e.jump_cuts, cold_open=e.cold_open and good_cold_open(note),
                      zoom=e.zoom_on_payoff, min_pause=e.min_pause_s, max_removed_share=e.max_removed_share,
                      min_len=cfg.settings.clip.min_len_s)
 
 
-async def choose_framing(snapshot: Path, start: float, end: float, face, result) -> tuple:
-    """Where the real picture is, and whether the whole screen must show.
-    Returns (content box, full view?, who decided)."""
-    frames = await asyncio.to_thread(ff.gray_frames, snapshot, start=start, duration=end - start,
-                                     fps=1.0, size=(320, 180))
-    # Facecam layouts show the cam on its own, so a cam parked in a black bar
-    # does not count as picture there.
-    box = content_box(frames, ignore=face.box if face.kind == "box" else None)
-    if box != FULL:
-        log.info("cropping empty bars: picture is %.0f%% x %.0f%% of the frame", box[2] * 100, box[3] * 100)
-    framing = (getattr(result, "framing", "") or "").lower()
-    if getattr(result, "source", "") == "llm+frames" and framing in ("full", "center"):
-        return box, framing == "full", "editor"
-    return box, needs_full_view(frames, box, choose_layout(face)), "auto"
+def good_cold_open(note: dict | None) -> bool:
+    return bool(note and note.get("visual") and not note.get("spoils"))
 
 
 def pick_payoff(result_payoff: float | None, peak: float, start: float, end: float) -> float | None:
@@ -357,28 +343,33 @@ async def process_moment(job: MomentJob, cfg: Config, db: Database) -> dict | No
         raise
 
 
+def _editor_framing(result) -> str:
+    """The judge's "full" or "center", used when there is no framing note. Only an editor that saw the frames counts."""
+    framing = (getattr(result, "framing", "") or "").lower()
+    return framing if getattr(result, "source", "") == "llm+frames" and framing in ("full", "center") else ""
+
+
 async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment, start: float, end: float,
                          payoff: float, window_reason: str) -> dict | None:
     s, result, score = cfg.settings, j.result, j.score
     transcript, info, timings, flags = j.transcript, j.info, j.timings, j.flags
     t = time.time()
-    plan = await build_edit(job.snapshot_path, start, end, transcript.words, payoff, cfg)
-    face = await asyncio.to_thread(detect_facecam, job.snapshot_path)
-    box, full_view, framing_by = await choose_framing(job.snapshot_path, start, end, face, result)
-    layout = choose_layout(face, full_view)
+    out_dir = cfg.path("clips", f"{_slug(job.handle)}_{int(job.moment_ts)}")
+    said = " ".join(w.w for w in transcript.words if start - 0.1 <= w.start <= end)
+    note = await look.look(cfg, db, video=job.snapshot_path, start=start, end=end, payoff=payoff,
+                           what_happens=result.what_happens, said=said, work=out_dir)
+    plan = await build_edit(job.snapshot_path, start, end, transcript.words, payoff, cfg, note)
     words = await package.write(
         cfg, db, streamer=job.streamer, category=job.category, stream_title=job.stream_title, kind=result.category,
         what_happens=result.what_happens, before=" ".join(job.context_lines),
-        said=" ".join(w.w for w in transcript.words if start - 0.1 <= w.start <= end),
+        said=said,
         fallback={"hook": result.hook_text, "title": result.title, "hashtags": result.hashtags})
-    out_dir = cfg.path("clips", f"{_slug(job.handle)}_{int(job.moment_ts)}")
-    ass = build_ass(map_words(transcript.words, plan), clip_start=0.0, clip_end=output_duration(plan),
-                    layout=layout, hook_text=words["hook"], context_text=result.context_text,
-                    font=s.render.caption_font, highlight=s.render.caption_highlight,
-                    censor=s.render.censor, glossary=cfg.glossary)
-    rendered = await asyncio.to_thread(
-        render_clip, job.snapshot_path, start, end, layout=layout, face=face, ass_text=ass,
-        out_path=out_dir / "clip.mp4", cfg=s.render, plan=plan, info=info, content=box)
+    made = await asyncio.to_thread(
+        compose, job.snapshot_path, start, end, transcript.words, plan, cfg, out_path=out_dir / "clip.mp4",
+        hook=words["hook"], context=result.context_text, note=note, editor=_editor_framing(result),
+        seed=f"{job.handle}{int(job.moment_ts)}", info=info)
+    rendered, plan, framing = made.rendered, made.plan, made.framing
+    flags = flags + made.problems
     timings["render"] = round(time.time() - t, 2)
     timings["total_since_moment"] = round(time.time() - job.moment_ts, 1)
 
@@ -394,7 +385,8 @@ async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment,
         quality_flags_json=flags, timings_json=timings, moment_ts=job.moment_ts,
         payoff_s=payoff, edit_json=[p.to_dict() for p in plan], signals_json=job.signals,
         no_auto="clipped by hand" if job.force else "judged without your taste" if j.testing else None,
-        content_box_json=list(box), framing=f"{'full' if full_view else 'center'} ({framing_by})")
+        content_box_json=list(framing.content), framing=f"{'full' if framing.full else 'crop'} ({framing.by})",
+        look_json={"note": note, "problems": made.problems, **framing.to_dict()})
     if job.moment_id:
         db.update("moments", job.moment_id, status="rendered")
     if job.candidate_id:
@@ -439,30 +431,32 @@ async def finish_rerender(clip_id: int) -> None:
 async def _rerender(clip: dict, cfg: Config, db: Database, *, start: float | None = None,
                     end: float | None = None, layout: str | None = None,
                     hook_text: str | None = None, title: str | None = None) -> dict:
-    s = cfg.settings
     snapshot = Path(clip["snapshot_path"])
     info = await asyncio.to_thread(ff.probe, snapshot)
     snapshot_dur = info["duration"]
     start = max(0.0, clip["start_s"] if start is None else start)
     end = min(snapshot_dur, clip["end_s"] if end is None else end)
     words = [Word(w["w"], w["start"], w["end"]) for w in (clip.get("transcript") or [])]
-    face = await asyncio.to_thread(detect_facecam, snapshot)
-    layout = layout or clip["layout"]
     hook = clip["hook_text"] if hook_text is None else hook_text
+    before = clip.get("look") or {}
+    note = before.get("note")
     payoff = clip.get("payoff_s")
     payoff = payoff if payoff is not None and start + 0.5 < payoff < end - 0.3 else None
     if start == clip["start_s"] and end == clip["end_s"] and pieces_from_json(clip.get("edit")):
-        plan = pieces_from_json(clip.get("edit"))      # same trim: keep the same edit
+        plan, same = pieces_from_json(clip.get("edit")), True      # same trim: keep the same edit
     else:
-        plan = await build_edit(snapshot, start, end, words, payoff, cfg)
-    ass = build_ass(map_words(words, plan), clip_start=0.0, clip_end=output_duration(plan), layout=layout,
-                    hook_text=hook, context_text=clip.get("context_text") or "",
-                    font=s.render.caption_font, highlight=s.render.caption_highlight,
-                    censor=s.render.censor, glossary=cfg.glossary)
-    box = tuple(clip["content_box"]) if clip.get("content_box") else None
-    rendered = await asyncio.to_thread(
-        render_clip, snapshot, start, end, layout=layout, face=face, ass_text=ass,
-        out_path=Path(clip["file_path"]), cfg=s.render, plan=plan, info=info, content=box)
+        plan = await build_edit(snapshot, start, end, words, payoff, cfg, note)
+        same = False
+    made = await asyncio.to_thread(
+        compose, snapshot, start, end, words, plan, cfg, out_path=Path(clip["file_path"]), hook=hook,
+        context=clip.get("context_text") or "", note=note, layout=layout or clip["layout"],
+        seed=f"{clip['handle']}{int(clip['moment_ts'] or 0)}", info=info, beats=not same)
+    rendered, plan = made.rendered, made.plan
     db.update("clips", clip["id"], start_s=start, end_s=end, layout=rendered.layout, hook_text=hook,
-              title=title or clip["title"], edit_json=[p.to_dict() for p in plan])
+              title=title or clip["title"], edit_json=[p.to_dict() for p in plan],
+              content_box_json=list(made.framing.content),
+              framing=f"{'full' if made.framing.full else 'crop'} ({made.framing.by})",
+              look_json={"note": note, "problems": made.problems, **made.framing.to_dict()},
+              quality_flags_json=[f for f in clip.get("quality_flags") or [] if f not in before.get("problems", [])]
+              + made.problems)
     return db.get("clips", clip["id"])
