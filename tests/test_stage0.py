@@ -247,6 +247,14 @@ def test_longest_text_fits_every_layout(layout, tmp_path):
     assert boxes["Cap", 3.8][1] > boxes["Ctx", 3.5][3]
 
 
+@needs_ffmpeg
+def test_text_fits_in_a_font_with_its_own_bold_file(tmp_path):
+    """The styles are bold, so the bold file is drawn and has to be the one measured."""
+    ass = build_ass([], clip_start=0, clip_end=8, layout="FULLCAM", hook_text=LONG_HOOK, font="Verdana")
+    x0, _, x1, _ = ink(ass, 0.5, tmp_path)
+    assert x1 - x0 <= 801
+
+
 def test_text_uses_at_most_two_lines_and_short_hooks_keep_their_size():
     ass = build_ass([], clip_start=0, clip_end=8, layout="FULLCAM", hook_text=LONG_HOOK)
     hook = next(l for l in ass.splitlines() if ",Hook," in l)
