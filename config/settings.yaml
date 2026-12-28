@@ -109,8 +109,7 @@ approval:
 
 publish:
   youtube_auto: true             # upload approved clips once `clipforge youtube-connect` is done
-  youtube_privacy: public        # for clips you approve; unaudited API projects are forced to private by YouTube
-  youtube_audited: false         # set to true once Google's audit passes: stops the "make it public" reminder
+  youtube_privacy: private       # for clips you approve; private until the first real upload is checked, then public
   instagram_auto: true           # post approved clips once `clipforge instagram-connect` is done
   reach_tags:                    # added to each clip's own hashtags; TikTok and Instagram allow 5 in all
     tiktok: ["#fyp", "#viral"]

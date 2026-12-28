@@ -1,7 +1,7 @@
 # Upgrade status
 
-**Current stage:** Stage 5 done, samples approved by the owner on 2026-12-27. Stage 6: code done, **real uploads not done** (needs
-the owner's accounts; set `youtube_privacy: private` first). Stage 3 closed by the owner with its **target not met**.
+**Current stage:** Stage 5 done, samples approved by the owner on 2026-12-27. Stage 6: one real private YouTube upload done;
+**Instagram not connected yet**. Stage 3 closed by the owner with its **target not met**.
 ## Stage 5 (captions, fillers, posts; `clipforge samples`, repeat runs $0)
 - Owner would post 10 of 10 samples: 7 at first, the other 3 after fixes built on those same samples. 679 tests pass.
 - Names come only from config, stream title and category (`names.py`). Words under 0.15 confidence are not captioned: a
@@ -12,8 +12,9 @@ the owner's accounts; set `youtube_privacy: private` first). Stage 3 closed by t
 - 10 of 10 real moments pass the automatic checks. Webcam on top: 0 of 5 before, 5 of 5 now. Unsure means the whole screen.
 - One AI note per passed clip (`pipeline/look.py`, about $0.0004) places the crop; the judge is unchanged.
 ## Stage 6 (posting queue, YouTube, Instagram, auto-post)
-- Tested on fake accounts only. Open exit check: one real private YouTube upload and one Instagram post, each with the
-  owner's OK. Needs: Google Cloud project, OAuth file, audit form; Instagram professional account, Page, Meta app.
+- YouTube: clip 34 uploaded as private through the queue on 2026-12-27. The Google app is still in Testing, so the login
+  expires every 7 days; publishing it needs a public home page and privacy policy (no audit form: Google dropped that rule).
+- Open exit check: one Instagram post, with the owner's OK. Needs: Instagram professional account, Page, Meta app.
 - Auto-post is off by default. Score 85 is a guess: no clip decided so far reached it. Owner's choice: private until 27
   of the last 30 at that score were approved, private again below 8 in 10. The 1 in 8 judged without taste always ask.
 - No spacing or daily limit on posts (owner's choice, 2026-12-26). A platform's own limit makes posts wait.

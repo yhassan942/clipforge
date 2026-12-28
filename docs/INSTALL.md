@@ -182,7 +182,7 @@ The editor makes one short call per candidate and a second, longer one for those
 
 ### YouTube upload
 
-This is optional. Note that **YouTube makes every upload from an unaudited API project private** until Google audits the project. Until then you switch each clip to public in YouTube Studio.
+This is optional. Uploads are **private** as shipped, so you can check the first one in YouTube Studio. After that, set `publish.youtube_privacy: public` in `config/settings.yaml` to publish approved clips directly. Google no longer requires an audit for public uploads.
 
 1. At https://console.cloud.google.com, create a project and enable the **YouTube Data API v3**.
 2. Under **OAuth consent screen**, choose **External** and add your own Google account as a **test user**.
@@ -192,7 +192,7 @@ This is optional. Note that **YouTube makes every upload from an unaudited API p
 
 While the consent screen is in Testing mode, the login expires every 7 days. Publishing the consent screen (**Publish app**) removes that limit; connect again afterwards. Uploads count against the API's daily quota, shown under **Quotas** in the Cloud console.
 
-To have uploads stay public, submit Google's **YouTube API Services audit** form for the project. When it passes, set `publish.youtube_audited: true` in `config/settings.yaml`.
+You only need Google's audit form to go above the default daily quota.
 
 ### Instagram Reels
 

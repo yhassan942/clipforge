@@ -266,7 +266,7 @@ The suite has about 250 tests. The pure logic (signal statistics, detector state
 ## Limitations and roadmap
 
 - Kick and YouTube live paths are experimental (see the platform table).
-- Posting to TikTok, Facebook and X is manual from the bundle. YouTube keeps uploads from unaudited API projects private. Instagram has no private option, so auto-posts skip it until the 27 of 30 is reached.
+- Posting to TikTok, Facebook and X is manual from the bundle. YouTube uploads use `publish.youtube_privacy` (private as shipped). Instagram has no private option, so auto-posts skip it until the 27 of 30 is reached.
 - Transcription and captions are English-first. Whisper supports other languages through `transcribe.language`.
 - Planned: per-streamer taste profiles, A/B titles from posting analytics, and multi-GPU job routing.
 

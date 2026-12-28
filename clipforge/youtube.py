@@ -2,9 +2,8 @@
 
 EXPERIMENTAL: tested against a fake YouTube only, not yet with a real account.
 
-Important limit: YouTube locks videos uploaded by an API project that has not
-passed its compliance audit to PRIVATE. Until your Google Cloud project is
-audited, uploads land in YouTube Studio as private.
+Google no longer forces uploads from unaudited API projects to private, so
+`publish.youtube_privacy` decides who can see them.
 
 An upload is a session with its own address. The address is saved before any
 video is sent, so after a restart YouTube is asked how much it already has, or
@@ -93,6 +92,9 @@ def _error(reply: httpx.Response) -> PostError:
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         reason, message = "", ""
     text = f"YouTube said {reply.status_code}: {message or reason or 'no details'}"
+    if reason == "youtubeSignupRequired":       # also a 401, but logging in again does not help
+        return PostError("stop", "that Google account has no YouTube channel",
+                         "Create a channel on it at youtube.com, then retry the post.")
     if reply.status_code == 401:
         return PostError("login", "the YouTube login has expired", LOGIN_STEP)
     if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
@@ -100,8 +102,6 @@ def _error(reply: httpx.Response) -> PostError:
                          "Nothing, waiting posts are kept and go out by themselves")
     if reply.status_code in (408, 429) or reply.status_code >= 500 or "rateLimit" in reason:
         return PostError("retry", text)
-    if reason == "youtubeSignupRequired":
-        return PostError("stop", text, "Create a channel on that Google account first.")
     if reason in ("accessNotConfigured", "insufficientPermissions"):
         return PostError("stop", text, "Enable the YouTube Data API v3 in your Google Cloud project, then connect again.")
     return PostError("stop", text)

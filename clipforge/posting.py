@@ -247,9 +247,9 @@ class Posting:
                 return text + f"\n**You rejected this clip while it was uploading.** Remove it: {self.manage_link(r)}"
             if r["auto"] and r["privacy"] == "private":
                 return text + f"\nAuto-posts stay private for now. To publish this one: {self.manage_link(r)}"
-            if r["platform"] == "youtube" and not self.cfg.settings.publish.youtube_audited:
-                text += ("\nGoogle keeps uploads private until it audits your project. "
-                         f"Check or change that in Studio: {youtube.studio_link(r['url'])}")
+            if r["platform"] == "youtube":
+                text += (f"\n{'Only you can see it. To publish it' if r['privacy'] == 'private' else 'To change it'}: "
+                         f"{youtube.studio_link(r['url'])}")
             return text
         why, _, step = (r["error"] or "unknown error").partition("\n")
         if r["status"] == "needs_login":

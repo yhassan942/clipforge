@@ -139,7 +139,6 @@ class ApprovalCfg(BaseModel):
 class PublishCfg(BaseModel):
     youtube_auto: bool = True          # upload approved clips when YouTube is connected
     youtube_privacy: Literal["public", "unlisted", "private"] = "public"
-    youtube_audited: bool = False      # False: remind the owner that Google keeps uploads private
     instagram_auto: bool = True        # post approved clips when Instagram is connected
     max_tries: int = 4
     # Hashtags for reach. TikTok and Instagram allow 5 in all, so these share them

@@ -29,6 +29,7 @@ def sup(tmp_path, monkeypatch):
     cfg = config_module.get_config()
     for key in ("DISCORD_BOT_TOKEN", "TWITCH_CLIENT_ID", "DEEPSEEK_API_KEY"):
         cfg.env.pop(key, None)
+    monkeypatch.setattr(cfg.settings.publish, "youtube_privacy", "public")   # whatever the owner's own file says
     from clipforge.supervisor import Supervisor
 
     yield Supervisor(cfg)
@@ -159,8 +160,25 @@ def test_an_approved_clip_uploads_in_parts_and_the_owner_is_told(sup, yt):
     p = post(sup)
     assert p["status"] == "posted" and p["url"].endswith("/vid0") and p["privacy"] == "public"
     text = news(sup)
-    assert "studio.youtube.com/video/vid0" in text and news(sup) == ""
+    assert "To change it: https://studio.youtube.com/video/vid0" in text and news(sup) == ""
     assert {r["status"] for r in sup.db.query("SELECT status FROM posts WHERE platform != 'youtube'")} == {"bundle_pending"}
+
+
+def test_a_private_upload_says_only_the_owner_can_see_it(sup, yt):
+    sup.cfg.settings.publish.youtube_privacy = "private"
+    sup.posting.approve(add_clip(sup), "me")
+    sup.posting.run_one("youtube")
+    assert yt.meta[0]["status"]["privacyStatus"] == post(sup)["privacy"] == "private"
+    assert "Only you can see it. To publish it: https://studio.youtube.com/video/vid0" in news(sup)
+
+
+def test_an_account_without_a_channel_is_not_called_an_expired_login(sup, yt):
+    yt.script = [httpx.Response(401, json={"error": {"code": 401, "message": "Unauthorized", "errors": [
+        {"reason": "youtubeSignupRequired"}]}})]
+    sup.posting.approve(add_clip(sup), "me")
+    sup.posting.run_one("youtube")
+    text = news(sup)
+    assert post(sup)["status"] == "failed" and "no YouTube channel" in text and "youtube-connect" not in text
 
 
 def test_double_tap_on_approve_makes_one_post(sup, yt):
