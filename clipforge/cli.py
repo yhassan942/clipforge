@@ -148,23 +148,37 @@ def replay(
     top: int = typer.Option(8, help="How many clips to make."),
     category: str = typer.Option("", help="Game or category, e.g. 'Grand Theft Auto VI'."),
     force: bool = typer.Option(False, help="Render every detected moment, even low scores."),
+    start: str = typer.Option("", "--from", help="With a URL: download only from this time, e.g. 1:02:00."),
+    end: str = typer.Option("", "--to", help="With a URL: and only up to this time."),
+    popular: int = typer.Option(0, help="With a URL: only the N moments viewers replayed or clipped most."),
 ) -> None:
     """Clip a recorded video with the same pipeline as live mode."""
     cfg = get_config()
     setup_logging(cfg.path("logs"))
+    from . import popular as liked
     from .db import Database
     from .replay import replay_file
 
-    if source.startswith(("http://", "https://")):
-        out = cfg.path("vods", "%(id)s.%(ext)s")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        typer.echo("Downloading the VOD...")
-        proc = subprocess.run([ff.tool("yt-dlp"), "-f", "best[height<=1080]", "-o", str(out), "--print",
-                               "after_move:filepath", source], capture_output=True, text=True)
-        if proc.returncode != 0:
-            typer.echo(proc.stderr[-800:])
+    remote = source.startswith(("http://", "https://"))
+    if (start or end or popular) and not remote:
+        raise typer.BadParameter("--from, --to and --popular need a URL")
+    if popular:
+        moments = asyncio.run(liked.find(source, cfg, popular))
+        typer.echo("\n".join(f"  {int(m['at']) // 60}:{int(m['at']) % 60:02d}  {m['why']}" for m in moments)
+                   or "Nobody can say which parts were liked: no replay data or viewer clips for this video.")
+        if moments:
+            _show_clips(asyncio.run(liked.clip_popular(source, moments, cfg, Database(cfg.path("clipforge.db")),
+                                                       streamer=streamer, category=category)))
+        return
+
+    if remote:
+        typer.echo("Downloading the VOD..." if not (start or end) else "Downloading that part...")
+        try:
+            video = liked.download(source, cfg.path("vods"), liked.seconds(start) if start else None,
+                                   liked.seconds(end) if end else None)
+        except (RuntimeError, ValueError) as exc:
+            typer.echo(str(exc))
             raise typer.Exit(1)
-        video = Path(proc.stdout.strip().splitlines()[-1])
     else:
         video = Path(source)
         if not video.exists():
@@ -174,6 +188,10 @@ def replay(
     db = Database(cfg.path("clipforge.db"))
     clips = asyncio.run(replay_file(video, cfg, db, streamer=streamer, chat_path=chat, top=top,
                                     category=category, force=force))
+    _show_clips(clips)
+
+
+def _show_clips(clips: list[dict]) -> None:
     typer.echo(f"\n{len(clips)} clips made:")
     for clip in clips:
         typer.echo(f"  [{clip['score']:.0f}] {clip['title']}\n        {clip['file_path']}")
