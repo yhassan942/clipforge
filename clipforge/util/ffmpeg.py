@@ -19,10 +19,12 @@ import numpy as np
 
 from .log import get_logger
 
-log = get_logger("ffmpeg")
+log = get_logger("util.ffmpeg")
 
 
 class FFmpegError(RuntimeError):
+    """ffmpeg failed. The message holds its last lines."""
+
     pass
 
 
@@ -33,6 +35,7 @@ def tool(name: str) -> str:
 
 
 def have(name: str) -> bool:
+    """Is this program installed?"""
     return shutil.which(tool(name)) is not None
 
 
@@ -272,6 +275,7 @@ def dips_from_samples(samples: np.ndarray, rate: int, *, below_db: float = 10, a
 
 def quiet_from_samples(samples: np.ndarray, rate: int, *, step: float = 0.05, below_median_db: float = 10,
                        min_len: float = 0.3) -> list[tuple[float, float]]:
+    """The quiet stretches in a piece of sound, compared with how loud it usually is."""
     win = int(rate * step)
     n = len(samples) // win if win else 0
     if n == 0:

@@ -19,16 +19,16 @@ from pathlib import Path
 
 from ..config import Config
 from ..db import Database
+from ..old_videos.replay import Decision, Recording, simulate
 from ..pipeline import process
 from ..pipeline.process import MomentJob
 from ..pipeline.rank import NotJudged
 from ..pipeline.transcribe import Transcript, Word
-from ..old_videos.replay import Decision, Recording, simulate
+from ..util.log import get_logger
 from .stats import ranking
 from .testset import decided_moments, home, load_recording, recording_info
-from ..util.log import get_logger
 
-log = get_logger("eval")
+log = get_logger("measure.evaluate")
 MATCH_S = 20                  # a decision this close to a labeled moment is about that moment
 EST_COST_PER_CALL = 0.004            # triage plus judge
 PARALLEL = 6          # mostly waiting for ffmpeg stills or the AI
@@ -76,6 +76,7 @@ async def judge(rec: Recording, d: Decision, cfg: Config, db: Database) -> tuple
 
 
 def _replay(name: str, item: dict, cfg: Config) -> tuple[Recording, list[Decision]]:
+    """Run one recording through the free steps."""
     rec = load_recording(name, item, cfg)
     return rec, simulate(rec, cfg)[1]
 
@@ -98,6 +99,7 @@ async def run_mine(cfg: Config, db: Database, *, max_cost: float = 1.0) -> dict:
     limit = asyncio.Semaphore(PARALLEL)
 
     async def one(m: dict) -> dict:
+        """Judge one decided clip again, using only what was known before it."""
         clip, job = m["clip"], MomentJob.from_json({**m["job"], "snapshot_path": str(m["video"])})
         job.candidate_id = job.moment_id = None         # the live records stay as they were
         job.transcript = Transcript(words=[Word(w["w"], w["start"], w["end"], w.get("prob", 1.0)) for w in m["job"]["words"]])
@@ -123,6 +125,7 @@ async def run_mine(cfg: Config, db: Database, *, max_cost: float = 1.0) -> dict:
 
 
 def report_mine(r: dict) -> str:
+    """The result of `run_mine` as text."""
     n = r["good"] + r["bad"]
     lines = [f"Your own decisions: {r['good']} approved, {r['bad']} rejected, with footage kept",
              f"Before     {_share(r['good'], n)}  of the clips you were sent were good",
@@ -144,6 +147,7 @@ def report_mine(r: dict) -> str:
 
 async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: float = 1.0,
                    gate_only: bool = False) -> dict:
+    """Replay the labeled moments and count what was kept and lost. Refuses to start above `max_cost`."""
     labeled = db.query("SELECT * FROM test_moments WHERE split = ? AND label IN ('good', 'bad') "
                        "ORDER BY recording, peak_ts", (split,))
     info = recording_info(cfg)
@@ -168,6 +172,7 @@ async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: 
     limit = asyncio.Semaphore(PARALLEL)
 
     async def one(rec: Recording, d: Decision) -> tuple[str, dict]:
+        """Judge one moment. A few run at the same time."""
         async with limit:
             return await judge(rec, d, cfg, db)
 
@@ -198,6 +203,7 @@ async def run_eval(cfg: Config, db: Database, split: str = "tune", *, max_cost: 
 
 
 def summarize(rows: list[dict]) -> dict:
+    """Count good and bad moments by the step where each one ended."""
     good = [r for r in rows if r["label"] == "good"]
     bad = [r for r in rows if r["label"] == "bad"]
     past_gate = ("passed", "kept", "editor", "unjudged")
@@ -211,10 +217,12 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def _share(n: int, of: int) -> str:
+    """"3/10 (30%)"."""
     return f"{n}/{of} ({n / of:.0%})" if of else f"{n}/{of}"
 
 
 def report(r: dict) -> str:
+    """The result of `run_eval` as text."""
     lines = [f"Split: {r['split']}   labeled: {r['good']} good, {r['bad']} bad",
              f"Precision  {_share(r['kept_good'], r['kept_good'] + r['kept_bad'])}  of moments passed were good",
              f"Recall     {_share(r['kept_good'], r['good'])}  of good moments were kept",

@@ -33,6 +33,7 @@ def known_names(cfg: Config, *, streamer: str = "", stream_title: str = "", cate
 
 
 def _letters(text: str) -> str:
+    """Only the letters and digits."""
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 

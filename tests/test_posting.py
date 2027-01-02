@@ -686,3 +686,59 @@ def test_the_words_can_be_edited_in_discord(sup):
     assert (row["title"], row["caption"], row["hashtags"]) == ("New title", "new words", ["#gta6", "#cops"])
     assert row["tiktok_caption"] == "new tt" and row["quality_flags"] == ["static"]      # the owner has read the words
     assert "new words" in [f.value for f in shown[0].fields]
+
+
+# ---- clips approved before the account was connected ------------------------------------
+
+
+def test_clips_approved_before_connecting_can_be_uploaded_later(sup, tmp_path, yt):
+    token = youtube.TOKEN.read_text()
+    youtube.TOKEN.unlink()                                  # not connected yet
+    clip = add_clip(sup)
+    assert sup.posting.approve(clip, "me")
+    sup.db.write(("UPDATE posts SET status = 'manual_pending' WHERE status = 'bundle_pending'", ()))
+    assert sup.posting.missed() == []                       # nowhere to send it
+
+    youtube.TOKEN.write_text(token)
+    assert not sup.posting.run_one("youtube")               # connecting alone sends nothing
+    missed = sup.posting.missed()
+    assert [(m["clip_id"], m["platform"]) for m in missed] == [(clip, "youtube")]
+    assert sup.posting.send_missed(missed[0]["id"]) and not sup.posting.send_missed(missed[0]["id"])
+    assert sup.posting.run_one("youtube") and not sup.posting.run_one("youtube")
+    assert len(yt.videos) == 1 and sup.posting.missed() == []
+
+
+def test_upload_command_lists_first_and_uploads_only_what_is_asked(sup, tmp_path, yt, monkeypatch):
+    from typer.testing import CliRunner
+
+    from clipforge import cli
+    monkeypatch.setattr(cli, "get_config", lambda: sup.cfg)
+    monkeypatch.setattr(cli, "setup_logging", lambda *a: None)
+    sup.cfg.settings.publish.youtube_privacy = "private"
+    clips = [add_clip(sup) for _ in range(2)]
+    for c in clips:
+        sup.posting.approve(c, "me")
+    sup.db.write(("UPDATE posts SET status = 'manual_pending'", ()))
+
+    listed = CliRunner().invoke(cli.app, ["upload"])
+    assert listed.exit_code == 0 and "--all" in listed.output and yt.videos == []
+    sent = CliRunner().invoke(cli.app, ["upload", str(clips[1])])
+    assert sent.exit_code == 0 and "uploaded as private" in sent.output
+    assert len(yt.videos) == 1 and yt.meta[0]["status"]["privacyStatus"] == "private"
+    assert [m["clip_id"] for m in sup.posting.missed()] == [clips[0]]
+    again = CliRunner().invoke(cli.app, ["upload", str(clips[1])])
+    assert again.exit_code == 1 and "not in the list" in again.output and len(yt.videos) == 1
+
+
+def test_upload_command_says_why_it_did_not_work(sup, tmp_path, yt, monkeypatch):
+    from typer.testing import CliRunner
+
+    from clipforge import cli
+    monkeypatch.setattr(cli, "get_config", lambda: sup.cfg)
+    monkeypatch.setattr(cli, "setup_logging", lambda *a: None)
+    clip = add_clip(sup)
+    sup.posting.approve(clip, "me")
+    sup.db.write(("UPDATE posts SET status = 'manual_pending'", ()))
+    yt.script = [httpx.Response(401, json={"error": {"errors": [{"reason": "authError"}], "message": "Invalid Credentials"}})]
+    result = CliRunner().invoke(cli.app, ["upload", "--all"])
+    assert result.exit_code == 1 and "needs_login" in result.output and "youtube-connect" in result.output

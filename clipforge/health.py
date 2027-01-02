@@ -11,9 +11,9 @@ from typing import Callable
 
 import httpx
 
-from .posting import instagram, youtube
 from .config import Config
 from .db import Database
+from .posting import instagram, youtube
 from .posting.bundle import PostError
 
 Line = tuple[bool, str, str]            # fine or not, what was checked, how to fix it
@@ -21,6 +21,7 @@ TESTING_DAYS = 7        # a login lasts this long while the Google app is in Tes
 
 
 def deepseek(cfg: Config) -> Line:
+    """Does the key work, and how much money is left?"""
     fix = "check DEEPSEEK_API_KEY and the balance at platform.deepseek.com; moments are held until it works"
     reply = httpx.get("https://api.deepseek.com/user/balance", timeout=10,
                       headers={"Authorization": f"Bearer {cfg.env['DEEPSEEK_API_KEY']}"})
@@ -32,6 +33,7 @@ def deepseek(cfg: Config) -> Line:
 
 
 def twitch(cfg: Config) -> Line:
+    """Do the app keys work?"""
     reply = httpx.post("https://id.twitch.tv/oauth2/token", timeout=10, data={
         "client_id": cfg.env["TWITCH_CLIENT_ID"], "client_secret": cfg.env["TWITCH_CLIENT_SECRET"],
         "grant_type": "client_credentials"})
@@ -41,6 +43,7 @@ def twitch(cfg: Config) -> Line:
 
 
 def discord(cfg: Config) -> Line:
+    """Does the bot see the approval channel?"""
     reply = httpx.get(f"https://discord.com/api/v10/channels/{cfg.env['DISCORD_APPROVAL_CHANNEL_ID']}", timeout=10,
                       headers={"Authorization": f"Bot {cfg.env['DISCORD_BOT_TOKEN']}"})
     ok = reply.status_code == 200
@@ -49,6 +52,7 @@ def discord(cfg: Config) -> Line:
 
 
 def youtube_login(cfg: Config) -> Line:
+    """Does the login work, how old is it, and may it check uploads?"""
     if not youtube.is_connected():
         return False, "YouTube not connected", "run: clipforge youtube-connect  (without it, post by hand)"
     try:
@@ -67,6 +71,7 @@ def youtube_login(cfg: Config) -> Line:
 
 
 def instagram_login(cfg: Config) -> Line:
+    """Does the login work?"""
     if not instagram.is_connected():
         return False, "Instagram not connected", "see docs/INSTALL.md (Instagram Reels)  (without it, post by hand)"
     try:
@@ -88,6 +93,7 @@ def accounts(cfg: Config) -> list[Line]:
     ask += [("YouTube", youtube_login), ("Instagram", instagram_login)]
 
     def one(item: tuple[str, Callable[[Config], Line]]) -> Line:
+        """One check. A crash counts as a failed check, and its text is not shown."""
         name, check = item
         try:
             return check(cfg)

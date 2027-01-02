@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 from ..config import SHORT_NAMES, SHORT_TAGS, Config
 from ..db import Database
-from .names import known_names, sound
 from ..util.log import get_logger
 from . import rank as ai
+from .names import known_names, sound
 
-log = get_logger("package")
+log = get_logger("pipeline.package")
 BANNED = ("wait for it", "watch till the end", "watch until the end", "you won't believe", "watch what happens",
           "this is insane", "thoughts?", "what do you think")
 # Says nothing about the clip, or is added for each platform by publish.py.
@@ -133,12 +133,14 @@ def respell(text: str, people: list[tuple[str, str]]) -> str:
     """"hachim jeffries" -> "hakeem jeffries": the speech can be misheard, so a
     full name with one part right and the other nearly right gets the known spelling."""
     def heard(name: str) -> str:
+        """Roughly how a name sounds."""
         return re.sub(r"ee|ea|e", "i", sound(name.lower().replace("ch", "k")))
 
     def close(a: str, b: str) -> bool:      # by sound: "brownie points" is not "breaking points"
         return a.lower() != b.lower() and a[0].lower() == b[0].lower() and SequenceMatcher(None, heard(a), heard(b)).ratio() >= 0.8
 
     def as_written(new: str, old: str) -> str:
+        """Keep a hashtag in lower case."""
         return new.lower() if old.islower() else new
     for first, last in people:
         text = re.sub(rf"\b(\w{{3,}}) ({last})\b", lambda m: f"{as_written(first, m[1])} {m[2]}" if close(m[1], first) else m[0], text, flags=re.I)
@@ -167,6 +169,7 @@ def guessed_gender(text: str, said: str) -> str:
 
 
 def _clean(raw: dict) -> dict:
+    """The AI's answer with every field present and of the right type."""
     def text(key: str) -> str:
         return " ".join(str(raw.get(key) or "").split())
     topics = raw.get("topics")

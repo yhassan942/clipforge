@@ -15,17 +15,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..config import Config
-from ..pipeline.names import fix_names, known_names
 from ..pipeline import look, package, process
+from ..pipeline.names import fix_names, known_names
 from ..pipeline.transcribe import Word
 from ..render.compose import compose
-from .testset import home
 from ..util import ffmpeg as ff
+from .testset import home
 
 SHEET_W = 270
 
 
 def load(cfg: Config, which: str = "framing") -> list[dict]:
+    """The list of test moments, from data/testset/<which>.json."""
     return json.loads((home(cfg) / f"{which}.json").read_text(encoding="utf-8"))
 
 
@@ -76,6 +77,7 @@ def post_text(rows: list[dict], out: Path) -> Path:
 
 
 async def run(cfg: Config, db, only: list[str] | None = None, which: str = "framing", out: str = "stage4") -> dict:
+    """Render the moments, check them and make a contact sheet. `which` is "framing" or "samples"."""
     items = [i for i in load(cfg, which) if not only or i["name"] in only]
     folder = cfg.path(out, "after")
     usage = {"input": 0, "output": 0, "cost": 0.0, "cached": 0, "calls": 0}
@@ -84,6 +86,7 @@ async def run(cfg: Config, db, only: list[str] | None = None, which: str = "fram
     posts: dict[str, dict] = {}
 
     async def prepare(i: dict) -> tuple:
+        """The AI's note, the words and the edit plan of one moment, before rendering."""
         who = dict(streamer=i.get("streamer", ""), stream_title=i.get("stream_title", ""), category=i.get("category", ""))
         video, spoken = Path(i["video"]), fix_names(words[i["name"]], known_names(cfg, **who))
         said = " ".join(w.w for w in spoken if i["start"] - 0.1 <= w.start <= i["end"])
@@ -102,6 +105,7 @@ async def run(cfg: Config, db, only: list[str] | None = None, which: str = "fram
     ready = await asyncio.gather(*map(prepare, items))
 
     def one(job) -> dict:
+        """Render one moment and note what the check said."""
         i, video, words, note, plan = job
         made = compose(video, i["start"], i["end"], words, plan, cfg, out_path=folder / i["name"] / "clip.mp4",
                        hook=i.get("hook", ""), context=i.get("context", ""), note=note, seed=i["name"])

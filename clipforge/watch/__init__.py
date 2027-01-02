@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 
 @dataclass
 class LiveStatus:
+    """One channel: is it live, and what is it streaming?"""
+
     streamer: str
     platform: str
     handle: str
@@ -25,10 +27,12 @@ class LiveStatus:
 
     @property
     def key(self) -> str:
+        """The name of this channel everywhere in the app, like "twitch:xqc"."""
         return f"{self.platform}:{self.handle.lower()}"
 
 
 def stream_url(platform: str, handle: str) -> str:
+    """The address of a channel's stream."""
     return {
         "twitch": f"https://www.twitch.tv/{handle}",
         "kick": f"https://kick.com/{handle}",

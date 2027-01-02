@@ -91,6 +91,7 @@ def full_thought(start: float, end: float, words: list[Word], duration: float, *
     sentences = list(zip(begins, ends))
 
     def silent(t: float) -> bool:
+        """Is nobody in the middle of a sentence here?"""
         return not any(a - 0.05 < t < b + 0.05 for a, b in sentences)
 
     lead = [start] if silent(start) else []

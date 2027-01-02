@@ -16,11 +16,11 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
-from ..measure import stats
-from .discord_bot import REJECT_REASONS
 from ..config import ROOT
+from ..measure import stats
 from ..measure.label import label_router
 from ..pipeline.taste import progress
+from .discord_bot import REJECT_REASONS
 
 if TYPE_CHECKING:
     from ..supervisor import Supervisor
@@ -98,10 +98,12 @@ tick();setInterval(tick,3000);quality();setInterval(quality,60000);
 
 
 def create_app(sup: "Supervisor") -> FastAPI:
+    """The page and every address it calls. Most of them only pass the click on to the supervisor."""
     app = FastAPI(title="ClipForge", docs_url=None, redoc_url=None)
 
     @app.middleware("http")
     async def only_this_page(request: Request, call_next):
+        """Refuse clicks that come from another website."""
         # Any website open in the browser can send a POST to this address, and a
         # POST here can publish a clip. Browsers always name the sending site.
         origin = request.headers.get("origin")
@@ -113,10 +115,12 @@ def create_app(sup: "Supervisor") -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
+        """The page itself."""
         return PAGE.replace("__REASONS__", json.dumps(REJECT_REASONS))
 
     @app.get("/api/status")
     def status() -> dict:
+        """Everything the page shows, asked again every few seconds."""
         sessions = [{
             "key": s.status.key, "streamer": s.status.streamer, "platform": s.status.platform,
             "viewers": s.status.viewers, "discovered": s.status.discovered, "hype": round(s.last_hype, 2),
@@ -147,12 +151,14 @@ def create_app(sup: "Supervisor") -> FastAPI:
 
     @app.get("/api/quality")
     def quality_numbers() -> dict:
+        """The numbers of the clip quality section."""
         q = stats.quality(sup.db)
         steps = [{"name": stats.STEPS.get(s, s), "n": n} for s, n in sorted(q["steps"].items(), key=lambda i: -i[1])]
         return {**q, "steps": steps, "enough": stats.ENOUGH}
 
     @app.get("/preview/{clip_id}")
     def preview(clip_id: int) -> FileResponse:
+        """The preview video of one clip."""
         clip = sup.db.get("clips", clip_id)
         if not clip or not Path(clip["preview_path"]).exists():
             raise HTTPException(404)
@@ -160,12 +166,14 @@ def create_app(sup: "Supervisor") -> FastAPI:
 
     @app.post("/api/clips/{clip_id}/approve")
     async def approve(clip_id: int) -> dict:
+        """The Approve button."""
         if not await sup.approve_clip(clip_id, "dashboard"):
             raise HTTPException(409, "clip is not pending")
         return {"ok": True}
 
     @app.post("/api/clips/{clip_id}/reject")
     async def reject(clip_id: int, reason: str = "", note: str = "") -> dict:
+        """The Reject button."""
         if reason and reason not in REJECT_REASONS:
             raise HTTPException(422, "unknown reason")
         if not await sup.reject_clip(clip_id, reason, note):
@@ -174,28 +182,33 @@ def create_app(sup: "Supervisor") -> FastAPI:
 
     @app.post("/api/posting/auto")
     async def auto_post(on: bool) -> dict:
+        """The auto-post switch."""
         sup.posting.set_auto(on)
         return {"ok": True}
 
     @app.post("/api/posting/pause")
     async def pause_posting(on: bool) -> dict:
+        """The pause switch."""
         sup.posting.pause(on)
         return {"ok": True}
 
     @app.post("/api/posts/{post_id}/retry")
     async def retry_post(post_id: int) -> dict:
+        """"Try again" on a failed post."""
         if not sup.posting.retry(post_id):
             raise HTTPException(409, "only a failed post can be tried again")
         return {"ok": True}
 
     @app.post("/api/posts/{post_id}/settle")
     async def settle_post(post_id: int, online: bool) -> dict:
+        """"It is up" and "Not there, post again" on a post that may be online."""
         if not sup.posting.settle(post_id, online):
             raise HTTPException(409, "that post is not waiting for an answer")
         return {"ok": True}
 
     @app.post("/api/sessions/{key}/clip")
     async def clip_now(key: str) -> dict:
+        """"Clip now" on a live stream."""
         session = sup.sessions.get(key)
         if not session:
             raise HTTPException(404)
@@ -206,6 +219,7 @@ def create_app(sup: "Supervisor") -> FastAPI:
 
 
 async def serve(sup: "Supervisor", port: int) -> None:
+    """Run the dashboard, reachable from this computer only."""
     import uvicorn
 
     config = uvicorn.Config(create_app(sup), host="127.0.0.1", port=port, log_level="warning")

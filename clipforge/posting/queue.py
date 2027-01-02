@@ -23,13 +23,13 @@ import time
 from pathlib import Path
 from types import ModuleType
 
-from . import instagram, youtube
 from ..config import Config
 from ..db import Database
-from .bundle import Halted, PostError, build_caption
 from ..util.log import get_logger
+from . import instagram, youtube
+from .bundle import Halted, PostError, build_caption
 
-log = get_logger("posting")
+log = get_logger("posting.queue")
 UPLOADERS: dict[str, ModuleType] = {"youtube": youtube, "instagram": instagram}
 MANUAL = ["tiktok", "facebook", "x"]        # always posted by hand
 NAMES = {"youtube": "YouTube", "tiktok": "TikTok", "instagram": "Instagram", "facebook": "Facebook", "x": "X"}
@@ -44,6 +44,8 @@ DROPPABLE = "status IN ('queued', 'needs_login') AND COALESCE(state_json, '') NO
 
 
 class Posting:
+    """The queue itself: fill it, work through it, and tell the owner about it."""
+
     def __init__(self, cfg: Config, db: Database):
         self.cfg, self.db = cfg, db
         self.stopping = threading.Event()
@@ -52,6 +54,7 @@ class Posting:
 
     @property
     def auto(self) -> bool:
+        """Is auto-post on?"""
         return self.db.switch("post_mode", "ask") == "auto"
 
     def set_auto(self, on: bool) -> None:
@@ -62,9 +65,11 @@ class Posting:
 
     @property
     def paused(self) -> bool:
+        """Has the owner paused all posting?"""
         return self.db.switch("posting_paused") == "1"
 
     def pause(self, on: bool) -> None:
+        """Pause or go on. Kept across restarts."""
         self.db.set_switch("posting_paused", "1" if on else "")
 
     # May this clip post without the owner?
@@ -92,6 +97,7 @@ class Posting:
         return {"approved": yes, "of": of, "needed": p.auto_needed, "window": p.auto_window, "public": public}
 
     def _on(self, platform: str) -> bool:
+        """Is this platform switched on in settings.yaml, and connected?"""
         return getattr(self.cfg.settings.publish, f"{platform}_auto") and UPLOADERS[platform].is_connected()
 
     def auto_targets(self, clip: dict) -> list[str]:
@@ -105,6 +111,7 @@ class Posting:
     # Filling the queue
 
     def add_auto(self, clip_id: int, platforms: list[str]) -> None:
+        """Queue a clip without asking. The caller checked `auto_targets` first."""
         now = time.time()
         for p in platforms:
             self.db.write(("INSERT OR IGNORE INTO posts (clip_id, platform, status, auto, next_try, created_at) "
@@ -128,6 +135,7 @@ class Posting:
         return self.db.write(*steps) == 1
 
     def reject(self, clip_id: int, reason: str, note: str = "") -> bool:
+        """Reject a clip and drop its posts, in one step. False when it was already handled."""
         return self.db.write(
             ("UPDATE clips SET approval_status = 'rejected', reject_reason = ?, reject_note = ?, decided_at = ? "
              "WHERE id = ? AND approval_status = 'pending'", (reason, note, time.time(), clip_id)),
@@ -142,7 +150,22 @@ class Posting:
             return False
         return self._again(post_id, "failed")
 
+    def missed(self) -> list[dict]:
+        """Approved clips that were handed over to post by hand, because the platform was
+        not connected yet, and that could be uploaded now. Connecting an account does not
+        send them by itself: the owner may have posted some of them by hand already."""
+        rows = self.db.query("SELECT p.id, p.clip_id, p.platform, c.title, c.file_path FROM posts p "
+                             "JOIN clips c ON c.id = p.clip_id WHERE p.status = 'manual_pending' "
+                             "AND c.approval_status = 'approved' ORDER BY p.id")
+        return [r for r in rows if r["platform"] in UPLOADERS and self._on(r["platform"])
+                and Path(r["file_path"]).is_file()]
+
+    def send_missed(self, post_id: int) -> bool:
+        """Queue one post from `missed`, at the owner's request."""
+        return self._again(post_id, "manual_pending")
+
     def _again(self, post_id: int, status: str) -> bool:
+        """Queue a post from the start, if it is still in the given state."""
         return self.db.write(("UPDATE posts SET status = 'queued', tries = 0, next_try = ?, state_json = NULL, "
                               "error = NULL WHERE id = ? AND status = ?", (time.time(), post_id, status))) == 1
 
@@ -163,6 +186,7 @@ class Posting:
                        (time.time(), platform)))
 
     def _next(self, platform: str) -> dict | None:
+        """Take the next post that is due and mark it as uploading. None when there is nothing to do."""
         now, module = time.time(), UPLOADERS[platform]
         if self.paused or self.stopping.is_set() or not module.is_connected():
             return None
@@ -281,9 +305,11 @@ class Posting:
         return True
 
     def _set(self, post_id: int, **fields) -> None:
+        """Update a post and note when."""
         self.db.update("posts", post_id, updated_at=time.time(), **fields)
 
     def _failed(self, post: dict, exc: PostError) -> None:
+        """An upload went wrong: decide whether to wait, try again, ask for a login, or give up."""
         tries = (post["tries"] or 0) + 1
         fields: dict = {"error": f"{' '.join(str(exc).split())}\n{exc.step}", "tries": tries, "told": 0}
         if exc.kind == "login":
@@ -315,9 +341,11 @@ class Posting:
         return [(r["id"], self._message(r)) for r in rows]
 
     def told(self, post_id: int, status: str) -> None:
+        """The owner has read the news about this post."""
         self.db.write(("UPDATE posts SET told = 1 WHERE id = ? AND status = ?", (post_id, status)))
 
     def _message(self, r: dict) -> str:
+        """What happened to a post, and what to do next, in plain words."""
         name, what = NAMES[r["platform"]], f"clip {r['clip_id']} ({(r['title'] or '')[:80]})"
         if r["status"] == "posted":
             text = f"{'Auto-posted' if r['auto'] else 'Posted'} {what} to {name}" \
@@ -349,6 +377,7 @@ class Posting:
 
     @staticmethod
     def manage_link(post: dict) -> str:
+        """Where the owner can change or remove the post."""
         return youtube.studio_link(post["url"]) if post["platform"] == "youtube" else post["url"]
 
     # Looking at it

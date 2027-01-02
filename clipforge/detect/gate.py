@@ -15,16 +15,16 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from ..config import Config
-from .detector import MomentDetector, MomentTrigger, calibrate_threshold
 from ..capture.live_transcript import RollingTranscript
+from ..config import Config
 from ..pipeline.process import MomentJob
 from ..pipeline.sound import describe
-from .signals import SignalEngine
 from ..util.log import get_logger
 from ..watch import LiveStatus
+from .detector import MomentDetector, MomentTrigger, calibrate_threshold
+from .signals import SignalEngine
 
-log = get_logger("gate")
+log = get_logger("detect.gate")
 VIEWER_WINDOW = (-15, 75)      # viewer clips made this long before/after a peak count for it
 VIEWER_CLUSTER_S = 90
 CUE_WINDOW = (-12, 8)
@@ -36,10 +36,16 @@ CALIBRATE_EVERY_S = 600
 
 
 def parse_time(text: str) -> float:
+    """A platform's time text as unix seconds."""
     return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 
 
 class MomentGate:
+    """The rules every possible moment goes through, live or from a recording.
+
+    It never reads the clock: the caller says what time it is, so a recording is
+    judged exactly like a live stream."""
+
     def __init__(self, status: LiveStatus, cfg: Config, *, started: float, stats: Counter | None = None,
                  min_age_s: int | None = None):
         s = cfg.settings
@@ -93,6 +99,7 @@ class MomentGate:
     # ---- viewer clips -------------------------------------------------
 
     def add_viewer_clips(self, items: list[dict], now: float) -> list[dict]:
+        """Remember clips made by viewers. Returns the ones not seen before."""
         fresh = []
         for item in items:
             cid = item.get("id")
@@ -121,6 +128,7 @@ class MomentGate:
         return n / ((hi - lo) / VIEWER_CLUSTER_S)
 
     def viewer_strength(self, n: int, now: float) -> str | None:
+        """How much `n` viewer clips mean on this stream: "strong", "weak" or None."""
         sig = self.cfg.settings.signals
         if now - 120 - max(self.started - 60, now - 1200) < 300:
             # No usual rate yet: a big audience makes a few clips of anything.
@@ -134,6 +142,7 @@ class MomentGate:
         return None
 
     def viewers_near(self, peak: float) -> list[dict]:
+        """The viewer clips made around a peak, oldest first."""
         return sorted((c for c in self.viewer_clips.values()
                        if peak + VIEWER_WINDOW[0] <= c["ts"] <= peak + VIEWER_WINDOW[1]), key=lambda c: c["ts"])
 
@@ -165,6 +174,7 @@ class MomentGate:
     # ---- evidence ------------------------------------------------------
 
     def _near_candidate(self, peak: float) -> bool:
+        """Is this the same moment as one already taken or waiting?"""
         gap = self.cfg.settings.detection.min_gap_seconds
         return any(abs(peak - t) < gap for t in self._accepted + self._pending)
 

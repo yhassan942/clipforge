@@ -16,6 +16,7 @@ FRAME_NEAR_S = 0.6
 
 
 def _tokens(text: str) -> list[str]:
+    """The words of a text, for comparing quotes."""
     return re.findall(r"[^\W_]+", text.lower().replace("’", "'").replace("'", ""))
 
 

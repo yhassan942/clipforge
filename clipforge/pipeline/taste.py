@@ -28,7 +28,7 @@ from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from . import rank as ai
 
-log = get_logger("taste")
+log = get_logger("pipeline.taste")
 LEARN_EVERY = 3         # decisions between updates
 MIN_EACH = 2            # approved and rejected clips needed before learning anything
 MAX_EACH = 25           # newest clips of each group shown to the AI
@@ -41,10 +41,12 @@ EXPLORE = 8             # one in this many moments is judged without the learned
 
 
 def taste_file(cfg: Config) -> Path:
+    """data/taste.json, what has been learned so far."""
     return cfg.path("taste.json")
 
 
 def load(cfg: Config) -> dict:
+    """What has been learned, or empty when there is nothing yet."""
     try:
         return {"facts": {}, "rules": {}, "history": [], **json.loads(taste_file(cfg).read_text(encoding="utf-8"))}
     except (OSError, ValueError):
@@ -52,6 +54,7 @@ def load(cfg: Config) -> dict:
 
 
 def save(cfg: Config, data: dict) -> None:
+    """Write through a second file, so a crash cannot leave half of it."""
     path = taste_file(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -119,6 +122,7 @@ def adjustment(tags: dict, counts: dict) -> tuple[float, str]:
 
 
 def about_taste(clips: list[dict]) -> list[dict]:
+    """Leave out clips rejected for how they were made. They say nothing about which moments you like."""
     return [c for c in clips if c["approval_status"] == "approved" or c.get("reject_reason") not in EDIT_REASONS]
 
 
@@ -160,6 +164,7 @@ def checked(rules: list, fits: dict, right: set[str], wrong: set[str]) -> list[d
 
 
 def _rules(raw: object) -> list[str]:
+    """The rules in the AI's answer, without doubles, at most six."""
     found = [" ".join(str(r.get("rule") or "").split())[:240] for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
     return [r for r in dict.fromkeys(found) if r][:6]
 
@@ -175,6 +180,7 @@ async def study(cfg: Config, db: Database, clips: list[dict], facts: dict, *, ca
         text += "\n\nOlder moments marked good (cross-check only):\n" + "\n".join(f"G{g['id']}: {g['what_happens']}" for g in good)
 
     async def ask(template: str, content: str) -> dict:
+        """One question to the AI about your choices."""
         ctx = SimpleNamespace(cache_dir=cache_dir, usage={"input": 0, "output": 0, "cost": 0.0, "cached": 0, "calls": 0})
         return ai._json_object(await ai._complete(ctx, cfg, db, dict(
             model=await ai.resolve_model(cfg), temperature=0, max_tokens=1500, response_format={"type": "json_object"},

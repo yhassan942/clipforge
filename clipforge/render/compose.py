@@ -24,7 +24,7 @@ from .facecam import FaceResult, detect_facecam, main_faces, steady_faces
 from .framing import FULL, Framing, plan_framing
 from .render import RenderResult, face_in_output, output_box, render_clip
 
-log = get_logger("compose")
+log = get_logger("render.compose")
 Px = tuple[float, float, float, float]
 ZOOMS = (ZOOM, COLD_ZOOM, 1.08, 1.06, 1.04)
 HAIR = 0.35                 # hair or a hat above a face, as a share of its height
@@ -33,6 +33,8 @@ UNSURE_ZOOM = 1.06          # nobody said what matters: never closer than this o
 
 @dataclass
 class Composed:
+    """A finished clip, how it was made, and what the check found."""
+
     rendered: RenderResult | None           # None only inside this file, for a crop that cannot work
     framing: Framing
     plan: list[Piece]
@@ -111,6 +113,7 @@ def compose(snapshot: Path, start: float, end: float, words: list[Word], plan: l
 def _once(snapshot: Path, start: float, end: float, words: list[Word], plan: list[Piece], cfg: Config,
           out_path: Path, hook: str, context: str, seed: str, info: dict, face: FaceResult, framing: Framing,
           beats: bool) -> Composed:
+    """One try: place the text, render, and check the result."""
     s, w, h = cfg.settings, info["width"], info["height"]
     layout, content = framing.layout, framing.content or FULL
     faces = screen_faces(face, w, h, framing)

@@ -15,27 +15,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .recorder import Recorder, snapshot, wait_for_coverage
-from .chat import kick_chat, twitch_chat, youtube_chat
 from ..config import Config
 from ..db import Database
 from ..detect.detector import MomentTrigger
 from ..detect.gate import MomentGate
-from .live_transcript import shared as live_transcriber
 from ..pipeline.process import MomentJob
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from ..watch import LiveStatus
+from .chat import kick_chat, twitch_chat, youtube_chat
+from .live_transcript import shared as live_transcriber
+from .recorder import Recorder, snapshot, wait_for_coverage
 
-log = get_logger("session")
+log = get_logger("capture.session")
 STALL_SECONDS = 15
 
 
 def rfc3339(ts: float) -> str:
+    """A time the way Twitch's API wants it."""
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class ChannelSession(MomentGate):
+    """One live channel being watched. It is a `MomentGate` that gets its data from a real stream."""
+
     def __init__(self, status: LiveStatus, cfg: Config, db: Database,
                  submit: Callable[[MomentJob], Awaitable[None]], *, twitch=None,
                  stats: Counter | None = None):
@@ -58,12 +61,14 @@ class ChannelSession(MomentGate):
         self.listening = s.signals.live_transcript
 
     def _spawn(self, coro) -> None:
+        """Run something beside the loops without waiting for it."""
         # Keep a reference so the task is not garbage-collected mid-run.
         task = asyncio.create_task(coro)
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
 
     def start(self) -> None:
+        """Start recording and the loops that read it."""
         self.recorder.start()
         self._tasks = [asyncio.create_task(self._segments_loop(), name=f"seg-{self.status.key}"),
                        asyncio.create_task(self._chat_loop(), name=f"chat-{self.status.key}"),
@@ -72,6 +77,7 @@ class ChannelSession(MomentGate):
             self._tasks.append(asyncio.create_task(self._viewer_clips_loop(), name=f"vclips-{self.status.key}"))
 
     async def stop(self) -> None:
+        """End the loops, then the recording, and close the session in the database."""
         self._stopped = True
         for task in self._tasks:
             task.cancel()
@@ -81,6 +87,7 @@ class ChannelSession(MomentGate):
         log.info("stopped watching %s", self.status.key)
 
     def _on_chat(self, ts: float, user: str, text: str) -> None:
+        """Called for every chat message."""
         self.chat_messages += 1
         # Prefer the chat server's timestamp when it agrees with this machine's
         # clock. If the program stalls, queued messages then keep their real
@@ -90,6 +97,7 @@ class ChannelSession(MomentGate):
         self.engine.add_chat(ts if abs(now - ts) < 30 else now, text, user)
 
     async def _chat_loop(self) -> None:
+        """Read the chat of whichever platform this is."""
         st = self.status
         if st.platform == "twitch":
             await twitch_chat(st.handle, self._on_chat)
@@ -122,6 +130,7 @@ class ChannelSession(MomentGate):
             await asyncio.sleep(1)
 
     async def _detect_loop(self) -> None:
+        """Once a second: work out the hype, a little behind real time, and follow up on what it finds."""
         cursor = int(time.time()) - self.lag
         while not self._stopped:
             try:
@@ -148,6 +157,7 @@ class ChannelSession(MomentGate):
     # ---- viewer clips -------------------------------------------------
 
     def _can_read_viewer_clips(self) -> bool:
+        """Only Twitch lets us see the clips viewers make."""
         return (self.cfg.settings.signals.viewer_clips and self.status.platform == "twitch"
                 and bool(self.status.user_id) and self.twitch is not None
                 and getattr(self.twitch, "configured", False))
@@ -172,6 +182,7 @@ class ChannelSession(MomentGate):
             await asyncio.sleep(poll)
 
     def _check_viewer_clusters(self) -> None:
+        """Several viewers clipping the same seconds is a moment too, even without a hype peak."""
         for trigger in self.viewer_triggers(time.time()):
             self._spawn(self._consider(trigger))
 
@@ -194,6 +205,7 @@ class ChannelSession(MomentGate):
             await self._handle_trigger(trigger, evidence=ev)
 
     def _record(self, trigger: MomentTrigger, step: str, ev: dict | None = None) -> int:
+        """Save a possible moment, kept or not, and return its row id."""
         return self.db.insert("candidates", source="live", session_id=self.session_id,
                               **self.candidate_fields(trigger, step, ev))
 
@@ -232,6 +244,7 @@ class ChannelSession(MomentGate):
         await self._handle_trigger(trigger, force=True)
 
     def summary(self) -> str:
+        """One line on how this stream is doing, for the log and `!status`."""
         mins = (time.time() - self.started) / 60
         listening = "on" if self.listening and live_transcriber().enabled else "off"
         return (f"{self.status.streamer} ({self.status.platform}) {mins:.0f}m | hype {self.last_hype:.1f} / "

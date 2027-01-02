@@ -1,4 +1,8 @@
-"""Command line: clipforge setup | doctor | start | replay | watchlist verify."""
+"""The command line. Every `clipforge <word>` is one function here.
+
+The functions only read the options and print the result; the work is done in the
+folders next to this file. Imports inside a function keep the other commands fast.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import typer
@@ -31,6 +36,7 @@ ENV_KEYS = [
 
 
 def _ok(flag: bool, required: bool = True) -> str:
+    """The coloured word in front of a check."""
     if flag:
         return typer.style("OK  ", fg="green")
     return typer.style("FAIL", fg="red") if required else typer.style("skip", fg="yellow")
@@ -40,12 +46,14 @@ def run_checks() -> bool:
     """Print a line per requirement. Returns True when the must-haves pass."""
     from . import health
     from .db import Database
+    from .posting.queue import Posting
 
     cfg = get_config()
     env = cfg.env
     must: list[bool] = []
 
     def line(ok: bool, text: str, fix: str = "", required: bool = True) -> None:
+        """Print one check. Only required ones count for the result."""
         if required:
             must.append(ok)
         typer.echo(f"[{_ok(ok, required)}] {text}" + (f"\n        fix: {fix}" if fix and not ok else ""))
@@ -97,8 +105,11 @@ def run_checks() -> bool:
         line(ok, text, fix, required=False)
     if (path := cfg.path("clipforge.db")).exists():
         typer.echo("\nWaiting for you")
-        for ok, text, fix in health.work(Database(path)):
+        db = Database(path)
+        for ok, text, fix in health.work(db):
             line(ok, text, fix, required=False)
+        missed = len(Posting(cfg, db).missed())
+        line(not missed, f"approved clips that were never uploaded: {missed}", "run: clipforge upload", required=False)
     return all(must)
 
 
@@ -202,6 +213,7 @@ def replay(
 
 
 def _show_clips(clips: list[dict]) -> None:
+    """List the clips that were made."""
     typer.echo(f"\n{len(clips)} clips made:")
     for clip in clips:
         typer.echo(f"  [{clip['score']:.0f}] {clip['title']}\n        {clip['file_path']}")
@@ -301,7 +313,8 @@ def youtube_connect() -> None:
     except FileNotFoundError as exc:
         typer.echo(str(exc))
         raise typer.Exit(1)
-    typer.echo("YouTube connected. Approved clips will now upload.")
+    typer.echo("YouTube connected. Clips you approve from now on upload while ClipForge is running.")
+    _mention_missed()
 
 
 @app.command("instagram-connect")
@@ -319,7 +332,67 @@ def instagram_connect() -> None:
     except PostError as exc:
         typer.echo(f"{exc}. {exc.step}")
         raise typer.Exit(1)
-    typer.echo(f"Instagram connected as {name}. Approved clips will now post.")
+    typer.echo(f"Instagram connected as {name}. Clips you approve from now on are posted while ClipForge is running.")
+    _mention_missed()
+
+
+def _mention_missed() -> None:
+    """After connecting an account: clips approved before that do not go up by themselves."""
+    from .db import Database
+    from .posting.queue import Posting
+
+    cfg = get_config()
+    if n := len(Posting(cfg, Database(cfg.path("clipforge.db"))).missed()):
+        typer.echo(f"{n} post(s) you approved earlier were never uploaded. To see and send them: clipforge upload")
+
+
+@app.command()
+def upload(
+    clips: list[int] = typer.Argument(None, help="Clip numbers to upload. Leave out to see the list."),
+    everything: bool = typer.Option(False, "--all", help="Upload every clip in the list."),
+) -> None:
+    """Upload clips you approved before the account was connected. Works without `clipforge start`."""
+    from .db import Database
+    from .posting.queue import NAMES, Posting
+
+    cfg = get_config()
+    setup_logging(cfg.path("logs"))
+    db = Database(cfg.path("clipforge.db"))
+    posting = Posting(cfg, db)
+    missed = posting.missed()
+    chosen = missed if everything else [m for m in missed if m["clip_id"] in (clips or [])]
+    for clip_id in sorted(set(clips or []) - {m["clip_id"] for m in missed}):
+        typer.echo(f"Clip {clip_id} is not in the list: not approved, already uploaded or queued, or its file is gone.")
+    if not chosen:
+        for m in missed:
+            typer.echo(f"  {m['clip_id']:>4}  {NAMES[m['platform']]:10} {m['title']}")
+        typer.echo("To send them: clipforge upload <numbers>, or clipforge upload --all" if missed
+                   else "Nothing to upload: every approved clip went up, or no account is connected.")
+        raise typer.Exit(1 if clips else 0)
+    if posting.paused:
+        typer.echo("Posting is paused. Switch it on in the dashboard or with `!resume posting`, then try again.")
+        raise typer.Exit(1)
+
+    for m in chosen:
+        posting.send_missed(m["id"])
+    done = True
+    for m in chosen:
+        where = f"Clip {m['clip_id']}, {NAMES[m['platform']]}"
+        # The normal queue does the work, so a running ClipForge can share it: each
+        # post is taken by one of the two, never by both.
+        give_up = time.time() + 600
+        while True:
+            post = db.get("posts", m["id"])
+            if post["status"] in ("uploading", "processing") and time.time() < give_up:
+                posting.check_one(m["platform"])        # did the platform accept it?
+                time.sleep(1)
+            elif post["status"] != "queued" or not posting.run_one(m["platform"]):
+                break
+        ok = post["status"] == "posted"
+        done = done and ok
+        typer.echo(f"{where}: " + (f"uploaded as {post['privacy']}: {post['url']}" if ok else
+                                   f"{post['status']}. {' '.join((post['error'] or 'It goes on while ClipForge runs.').split())}"))
+    raise typer.Exit(0 if done else 1)
 
 
 @app.command()

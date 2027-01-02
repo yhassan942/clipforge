@@ -18,7 +18,7 @@ from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from . import rank as ai
 
-log = get_logger("look")
+log = get_logger("pipeline.look")
 COLUMNS = 20
 CAMERAS = ("small", "full", "none", "mixed")
 

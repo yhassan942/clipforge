@@ -16,11 +16,13 @@ from pathlib import Path
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 
-log = get_logger("capture")
+log = get_logger("capture.recorder")
 
 
 @dataclass
 class Segment:
+    """One recorded piece of a stream, and when it happened in real time."""
+
     path: Path
     wall_start: float
     wall_end: float
@@ -45,9 +47,11 @@ class RingBuffer:
         return dropped
 
     def latest_end(self) -> float:
+        """Up to what time there is footage."""
         return self.segments[-1].wall_end if self.segments else 0.0
 
     def between(self, t0: float, t1: float) -> list[Segment]:
+        """The pieces that overlap a stretch of time."""
         return [s for s in self.segments if s.wall_end > t0 and s.wall_start < t1]
 
 
@@ -70,11 +74,13 @@ class Recorder:
         self.restarts = 0
 
     def _quality(self) -> str:
+        """What to ask streamlink for, best first."""
         # Best quality at or under the cap, e.g. "1080p60,1080p,720p60,720p,best".
         heights = [h for h in (1080, 720, 480) if h <= self.max_height]
         return ",".join(f"{h}p60,{h}p" for h in heights) + ",best"
 
     def start(self) -> None:
+        """Start recording: streamlink downloads, ffmpeg splits it into pieces."""
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._run += 1
         # A new file prefix per run so a restart never overwrites kept segments.
@@ -96,6 +102,7 @@ class Recorder:
         log.info("recording %s -> %s", self.url, self.out_dir)
 
     def stop(self) -> None:
+        """Stop both programs, by force if they do not listen."""
         for proc in (self._ffmpeg, self._streamlink):
             if proc and proc.poll() is None:
                 proc.terminate()
@@ -106,6 +113,7 @@ class Recorder:
         self._ffmpeg = self._streamlink = None
 
     def alive(self) -> bool:
+        """Is it still recording? False when ffmpeg has ended."""
         return bool(self._ffmpeg and self._ffmpeg.poll() is None)
 
     def poll_new_segments(self) -> list[Segment]:
@@ -157,6 +165,7 @@ class Recorder:
         return time.time() - max(newest, self._started_at) > timeout_s
 
     def restart(self) -> None:
+        """Start over after a stall. The pieces recorded so far are kept."""
         self.restarts += 1
         log.warning("restarting recorder for %s (restart %d)", self.url, self.restarts)
         self.stop()

@@ -17,7 +17,7 @@ import websockets
 
 from ..util.log import get_logger
 
-log = get_logger("chat")
+log = get_logger("capture.chat")
 OnMessage = Callable[[float, str, str], None]
 
 _PRIVMSG = re.compile(r"^(?:@(?P<tags>\S+) )?:(?P<user>[^!\s]+)!\S+ PRIVMSG #\S+ :(?P<text>.*)$")
@@ -73,6 +73,7 @@ KICK_PUSHER_URL = ("wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679"
 
 
 async def _kick_chatroom_id(slug: str) -> int | None:
+    """Kick's chat is addressed by a number, so look it up from the channel name. None when Kick blocks the lookup."""
     async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}) as http:
         resp = await http.get(f"https://kick.com/api/v2/channels/{slug}")
         if resp.status_code != 200:
@@ -81,6 +82,7 @@ async def _kick_chatroom_id(slug: str) -> int | None:
 
 
 async def kick_chat(slug: str, on_message: OnMessage) -> None:
+    """Read one Kick channel's chat for ever, connecting again after every drop."""
     backoff = 2.0
     while True:
         try:
@@ -120,6 +122,7 @@ async def youtube_chat(video_url: str, on_message: OnMessage) -> None:
         return
 
     def pump() -> None:
+        """Runs in a thread, because chat-downloader blocks."""
         chat = ChatDownloader().get_chat(video_url, message_types=["text_message"])
         for item in chat:
             text = item.get("message") or ""

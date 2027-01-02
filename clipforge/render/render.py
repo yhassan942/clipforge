@@ -25,7 +25,7 @@ from .edit import Piece, output_duration, single_piece
 from .facecam import FaceResult
 from .framing import FULL, Box, remap_face
 
-log = get_logger("render")
+log = get_logger("render.render")
 
 LAYOUTS = ["FACECAM_SPLIT", "FACECAM_FIT", "GAMEPLAY_BLUR", "FULLCAM"]
 TOP_H = 640      # facecam region height in FACECAM_SPLIT
@@ -41,6 +41,7 @@ def choose_layout(face: FaceResult, full_view: bool = False) -> str:
 
 
 def _even(value: float) -> int:
+    """Video sizes have to be even numbers."""
     return max(2, int(value) // 2 * 2)
 
 
@@ -250,6 +251,8 @@ def edit_graph(pieces: list[Piece], layout: str, src_w: int, src_h: int, face: F
 
 @dataclass
 class RenderResult:
+    """The finished files and how they were made."""
+
     path: Path
     preview_path: Path
     layout: str
@@ -298,6 +301,7 @@ def render_clip(snapshot: Path, start: float, end: float, *, layout: str, face: 
     cold = [p for p in pieces if p.source == "cold"]
 
     def command(fast_seek: bool, gpu: bool) -> list[str]:
+        """The whole ffmpeg command. `fast_seek` and `gpu` are turned off when a try fails."""
         # Recorded live video can contain damaged frames. Tolerate them
         # instead of failing the whole clip.
         args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-max_error_rate", "1.0"]

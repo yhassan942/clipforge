@@ -24,10 +24,10 @@ from typing import Callable
 import httpx
 
 from ..config import ROOT
-from .bundle import Posted, PostError
 from ..util.log import get_logger
+from .bundle import Posted, PostError
 
-log = get_logger("youtube")
+log = get_logger("posting.youtube")
 READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload", READ_SCOPE]
 API = "https://www.googleapis.com/youtube/v3"
@@ -39,6 +39,7 @@ LOGIN_STEP = "Run `clipforge youtube-connect` on the PC. The waiting posts then 
 
 
 def is_connected() -> bool:
+    """Has the owner logged in?"""
     return TOKEN.exists()
 
 
@@ -79,6 +80,7 @@ def save_token(path: Path, text: str) -> None:
 
 
 def _access_token() -> str:
+    """A working access token, renewed when the old one ran out."""
     from google.auth.exceptions import RefreshError, TransportError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -103,6 +105,7 @@ def build_metadata(clip: dict, caption: str, privacy: str) -> dict:
     """Title (max 100 characters), description and tags for one upload.
     YouTube refuses < and > in all of them."""
     def clean(text: str) -> str:
+        """YouTube refuses < and > in titles and descriptions."""
         return text.replace("<", "").replace(">", "")
     tags = [clean(t.lstrip("#")) for t in (clip.get("hashtags") or [])]
     is_game = bool(clip.get("category")) and clip.get("category") not in ("Just Chatting", "IRL")
@@ -115,6 +118,7 @@ def build_metadata(clip: dict, caption: str, privacy: str) -> dict:
 
 
 def _error(reply: httpx.Response) -> PostError:
+    """Turn YouTube's answer into what went wrong and what to do about it."""
     try:
         err = reply.json()["error"]
         reason, message = (err.get("errors") or [{}])[0].get("reason", ""), str(err.get("message") or "")
@@ -260,6 +264,7 @@ def _received(reply: httpx.Response) -> int:
 
 
 def _posted(reply: httpx.Response) -> Posted:
+    """Read the address of the finished video from YouTube's answer."""
     data = reply.json()
     log.info("uploaded to YouTube: %s", data["id"])
     return Posted(link(data["id"]), data["id"],
@@ -267,8 +272,10 @@ def _posted(reply: httpx.Response) -> Posted:
 
 
 def link(video_id: str) -> str:
+    """The public address of a video."""
     return f"https://www.youtube.com/shorts/{video_id}"
 
 
 def studio_link(url: str) -> str:
+    """Where the owner can edit, publish or delete the video."""
     return f"https://studio.youtube.com/video/{url.rstrip('/').rpartition('/')[2]}/edit"

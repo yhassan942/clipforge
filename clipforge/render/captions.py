@@ -42,6 +42,8 @@ CAP, HOOK, CTX = (78, 8), (58, 14), (40, 10)
 
 @dataclass(frozen=True)
 class TextPlace:
+    """Where the text goes on the screen, in pixels from the top."""
+
     caption_y: int                  # center of the captions
     card_top: int                   # top edge of the hook and context cards
     caption_y_under_card: int       # captions while a card shows
@@ -57,6 +59,7 @@ def place_text(layout: str, keep_clear: list[tuple[float, float]] | None = None)
     busy = [(a - 10, b + 10) for a, b in keep_clear or []]
 
     def free(top: float, bottom: float, also: list[tuple[float, float]] = []) -> bool:
+        """Does a stretch of the screen touch nothing that must stay visible?"""
         return all(bottom <= a or top >= b for a, b in busy + also)
 
     def pick(usual: int, before: int, after: int, also: list[tuple[float, float]] = []) -> int | None:
@@ -82,6 +85,7 @@ def place_text(layout: str, keep_clear: list[tuple[float, float]] | None = None)
 
 
 def ass_time(seconds: float) -> str:
+    """Seconds as the subtitle format writes them: h:mm:ss.cc."""
     seconds = max(0.0, seconds)
     cs = int(round(seconds * 100))
     return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
@@ -94,6 +98,7 @@ def ass_color(hex_color: str) -> str:
 
 
 def _escape(text: str) -> str:
+    """Take out the signs that mean something in the subtitle format."""
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
@@ -114,6 +119,7 @@ def apply_glossary(words: list[Word], glossary: dict[str, str]) -> list[Word]:
 
 
 def censor_word(text: str) -> str:
+    """A swear word as its first letter and stars."""
     bad = {"fuck", "shit", "bitch", "nigga", "ass", "dick", "pussy"}
     core = re.sub(r"[^\w]", "", text.lower())
     for b in bad:
@@ -154,6 +160,7 @@ def readable_chunks(words: list[Word]) -> list[list[Word]]:
     chunks = chunk_words(words)
 
     def shown(i: int) -> float:
+        """How long caption `i` stays on the screen."""
         return chunks[i + 1][0].start - chunks[i][0].start if i + 1 < len(chunks) else HOLD_S
 
     def joins(i: int) -> bool:

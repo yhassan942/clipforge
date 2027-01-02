@@ -109,25 +109,32 @@ fetch('/api/why').then(r=>r.json()).then(d=>{all=d;i=Math.max(0,all.findIndex(m=
 
 
 class WhyIn(BaseModel):
+    """What the page sends when you explain a good moment."""
+
     kind: str = ""
     reason: str
 
 
 class LabelIn(BaseModel):
+    """What the page sends when you label a moment."""
+
     label: str | None = None
     kind: str = ""
     reason: str = ""
 
 
 def label_router(db: Database, cfg: Config) -> APIRouter:
+    """The labeling page and the addresses it calls."""
     router = APIRouter()
 
     @router.get("/label", response_class=HTMLResponse)
     def page() -> str:
+        """The page itself."""
         return PAGE.replace("__KINDS__", json.dumps(KINDS))
 
     @router.get("/api/label/next")
     def next_moment(id: int | None = None) -> dict:
+        """The next moment without a label, or the one asked for, with the progress so far."""
         rows = db.query("SELECT id, streamer, preview_peak_s, label FROM test_moments ORDER BY show_order, id")
         todo = [r for r in rows if (r["id"] == id if id else r["label"] is None)]
         moment = {"id": todo[0]["id"], "streamer": todo[0]["streamer"], "peak": todo[0]["preview_peak_s"]} if todo else None
@@ -144,15 +151,18 @@ def label_router(db: Database, cfg: Config) -> APIRouter:
 
     @router.get("/why", response_class=HTMLResponse)
     def why_page() -> str:
+        """A second page, which asks why the moments from `missed_good` are good."""
         return WHY_PAGE.replace("__KINDS__", json.dumps(KINDS))
 
     @router.get("/api/why")
     def why_list() -> list[dict]:
+        """The moments from `missed_good`, as the page wants them."""
         return [{"id": r["id"], "streamer": r["streamer"], "peak": r["preview_peak_s"], "kind": r["kind"] or "",
                  "reason": r["reason"] or ""} for r in missed_good()]
 
     @router.post("/api/why/{moment_id}")
     def save_why(moment_id: int, body: WhyIn) -> dict:
+        """Save your reason."""
         if body.kind and body.kind not in KINDS:
             raise HTTPException(422, "unknown type")
         if moment_id not in [r["id"] for r in missed_good()]:
@@ -162,6 +172,7 @@ def label_router(db: Database, cfg: Config) -> APIRouter:
 
     @router.get("/label/video/{moment_id}")
     def video(moment_id: int) -> FileResponse:
+        """The preview of one moment."""
         row = db.get("test_moments", moment_id)
         if not row or not Path(row["preview_path"]).exists():
             raise HTTPException(404)
@@ -169,6 +180,7 @@ def label_router(db: Database, cfg: Config) -> APIRouter:
 
     @router.post("/api/label/{moment_id}")
     def save(moment_id: int, body: LabelIn) -> dict:
+        """Save a label."""
         if body.label is not None and body.label not in LABELS or body.kind and body.kind not in KINDS:
             raise HTTPException(422, "unknown label or type")
         if not db.get("test_moments", moment_id):

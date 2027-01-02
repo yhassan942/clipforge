@@ -15,23 +15,25 @@ from pathlib import Path
 
 from ..config import Config
 from ..db import Database
-from .names import fix_names, known_names
 from ..render.compose import compose
 from ..render.edit import pieces_from_json, plan_edit, wasted_words
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from . import look, package
+from .names import fix_names, known_names
 from .quality import FLAG_PENALTY, check_quality
 from .rank import Example, NotJudged, RankContext, RankResult, example_lines, rank
 from .taste import EXPLORE, about_taste, why_rejected, adjustment as taste_points, load as load_taste, notes as taste_notes, tag as tag_clip
 from .transcribe import Transcript, Word, transcribe
 from .window import full_thought, refine_window
 
-log = get_logger("pipeline")
+log = get_logger("pipeline.process")
 
 
 @dataclass
 class MomentJob:
+    """Everything known about one moment before the AI sees it. Saved to the database while it waits."""
+
     streamer: str
     platform: str
     handle: str
@@ -68,6 +70,7 @@ class MomentJob:
 
     @classmethod
     def from_json(cls, data: dict) -> "MomentJob":
+        """Read a saved job. Fields from an older version are ignored."""
         known = {f.name for f in fields_of(cls)}
         return cls(**{**{k: v for k, v in data.items() if k in known}, "snapshot_path": Path(data["snapshot_path"])})
 
@@ -127,6 +130,7 @@ def taste_examples(db: Database, each: int = 6, kind: str = "") -> list[str]:
 
 
 def _slug(text: str) -> str:
+    """A name that is safe as a folder name."""
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "clip"
 
 
@@ -166,6 +170,7 @@ async def build_edit(snapshot: Path, start: float, end: float, words: list[Word]
 
 
 def good_cold_open(note: dict | None) -> bool:
+    """May the payoff be shown first? Only when it can be seen and does not give the clip away."""
     return bool(note and note.get("visual") and not note.get("spoils"))
 
 
@@ -306,6 +311,7 @@ _made: dict[str, list[tuple[float, float]]] = {}      # stream -> wall-clock ran
 
 
 def _stream(job: MomentJob) -> str:
+    """Which recording a job is from. Moments are only compared within one."""
     return f"{job.platform}:{job.handle}:{job.run}"
 
 
@@ -326,6 +332,7 @@ def remember_clips(db: Database, hours: float = 2) -> None:
 
 
 def _duplicate(job: MomentJob, db: Database) -> None:
+    """Close a moment that an earlier clip already shows."""
     log.info("SKIP %s: an earlier clip already shows this moment", job.streamer)
     if job.moment_id:
         db.update("moments", job.moment_id, status="discarded")
@@ -378,6 +385,7 @@ def _editor_framing(result) -> str:
 
 async def _render_moment(job: MomentJob, cfg: Config, db: Database, j: Judgment, start: float, end: float,
                          payoff: float, window_reason: str) -> dict | None:
+    """Steps after the AI said yes: words, framing, edit, render, post texts, and the row in `clips`."""
     s, result, score = cfg.settings, j.result, j.score
     transcript, info, timings, flags = j.transcript, j.info, j.timings, j.flags
     t = time.time()
@@ -462,6 +470,7 @@ async def finish_rerender(clip_id: int) -> None:
 async def _rerender(clip: dict, cfg: Config, db: Database, *, start: float | None = None,
                     end: float | None = None, layout: str | None = None,
                     hook_text: str | None = None, title: str | None = None) -> dict:
+    """Make a clip again with new times, layout or text. Called by `rerender`, which holds the lock."""
     snapshot = Path(clip["snapshot_path"])
     info = await asyncio.to_thread(ff.probe, snapshot)
     snapshot_dur = info["duration"]

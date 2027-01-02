@@ -21,18 +21,19 @@ from ..pipeline.package import FLAG, tag
 from ..pipeline.process import rerender
 from ..pipeline.taste import EDIT_REASONS
 from ..posting.queue import NAMES
+from ..posting.youtube import studio_link
 from ..render.render import LAYOUTS
 from ..util.log import get_logger
-from ..posting.youtube import studio_link
 
 if TYPE_CHECKING:
     from ..supervisor import Supervisor
 
 # Not named "discord": that name belongs to the discord.py library, whose logs are muted.
-log = get_logger("bot")
+log = get_logger("review.discord_bot")
 
 
 def clip_embed(clip: dict) -> discord.Embed:
+    """The card that describes a clip: score, length, evidence and warnings."""
     age = int(time.time() - (clip.get("moment_ts") or time.time()))
     flags = clip.get("quality_flags") or []
     embed = discord.Embed(title=clip["title"][:250],
@@ -85,12 +86,14 @@ class ClipView(discord.ui.View):
                     self.remove_item(item)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Discord asks this before every button: only the owner may press one."""
         if interaction.user.id != self.bot.owner_id:
             await interaction.response.send_message("Only the owner can do that.", ephemeral=True)
             return False
         return True
 
     async def _finish(self, label: str) -> None:
+        """Switch the buttons off and show what was decided."""
         self.bot.views.pop(self.clip_id, None)
         for item in self.children:
             item.disabled = True
@@ -102,6 +105,7 @@ class ClipView(discord.ui.View):
         self.stop()
 
     async def _rerender(self, interaction: discord.Interaction, **changes) -> None:
+        """Make the clip again with a change, and show the new one."""
         await interaction.response.defer()
         clip = self.bot.db.get("clips", self.clip_id)
         if clip["approval_status"] != "pending":
@@ -161,6 +165,8 @@ REJECT_REASONS = ["boring, nothing happens", "no payoff", "needs context to unde
 
 
 class RejectView(discord.ui.View):
+    """The list of reasons to pick from after Reject."""
+
     def __init__(self, clip_view: ClipView):
         super().__init__(timeout=120)
         self.clip_view = clip_view
@@ -171,6 +177,7 @@ class RejectView(discord.ui.View):
         self.add_item(select)
 
     async def chosen(self, interaction: discord.Interaction) -> None:
+        """Save the rejection, then offer to add words."""
         reason = self.select.values[0]
         done = await self.clip_view.bot.supervisor.reject_clip(self.clip_view.clip_id, reason)
         await interaction.response.edit_message(
@@ -188,10 +195,13 @@ class NoteView(discord.ui.View):
 
     @discord.ui.button(label="Write why", style=discord.ButtonStyle.primary, emoji="✍️")
     async def write(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        """Open the text box."""
         await interaction.response.send_modal(NoteModal(self.bot, self.clip_id))
 
 
 class NoteModal(discord.ui.Modal, title="Why did you reject it?"):
+    """The text box for saying why in your own words."""
+
     note = discord.ui.TextInput(label="In your own words", style=discord.TextStyle.paragraph, max_length=500,
                                 placeholder="For example: the joke only works if you saw the last ten minutes")
 
@@ -200,6 +210,7 @@ class NoteModal(discord.ui.Modal, title="Why did you reject it?"):
         self.bot, self.clip_id = bot, clip_id
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        """Save the words and say what they will change."""
         saved = self.bot.supervisor.add_note(self.clip_id, str(self.note.value))
         reason = (self.bot.db.get("clips", self.clip_id) or {}).get("reject_reason")
         text = "Nothing was saved." if not saved else \
@@ -232,6 +243,7 @@ class TitleModal(discord.ui.Modal, title="Edit the words"):
         self.add_item(self.new_tags)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        """Save the new texts, and make the clip again when the text on screen changed."""
         clip = self.view.bot.db.get("clips", self.view.clip_id)
         hook = " ".join(str(self.new_hook.value).split()[:7])
         title = str(self.new_title.value).strip() or clip["title"]
@@ -252,6 +264,8 @@ class TitleModal(discord.ui.Modal, title="Edit the words"):
 
 
 class ApprovalBot(discord.Client):
+    """The bot: sends clips to the private channel and listens for commands."""
+
     def __init__(self, cfg: Config, db: Database, supervisor: "Supervisor | None" = None):
         intents = discord.Intents.default()
         # Needed to read "!clip" style commands. Turn on "Message Content
@@ -269,6 +283,7 @@ class ApprovalBot(discord.Client):
         self.enabled = bool(cfg.env.get("DISCORD_BOT_TOKEN") and self.channel_id and self.owner_id)
 
     async def on_ready(self) -> None:
+        """Logged in: make the buttons on older messages work again."""
         log.info("discord bot logged in as %s", self.user)
         self.restore_views()
         self.ready.set()
@@ -282,15 +297,18 @@ class ApprovalBot(discord.Client):
                 self.views[clip["id"]] = view
 
     def _old_view(self, clip_id: int) -> ClipView:
+        """The buttons for a message sent before the restart."""
         view = ClipView(self, clip_id)
         message_id = int(self.db.get("clips", clip_id)["discord_message_id"])
         view.message = self.get_partial_messageable(self.channel_id).get_partial_message(message_id)
         return view
 
     async def _channel(self):
+        """The approval channel."""
         return self.get_channel(self.channel_id) or await self.fetch_channel(self.channel_id)
 
     async def post_clip(self, clip: dict) -> None:
+        """Send a finished clip with its buttons."""
         if not self.enabled:
             log.info("clip saved (Discord off): %s", clip["file_path"])
             return
@@ -360,6 +378,7 @@ class ApprovalBot(discord.Client):
             return False
 
     async def on_message(self, message: discord.Message) -> None:
+        """"!" commands from the owner. The supervisor answers them."""
         if message.author.id != self.owner_id or not message.content.startswith("!"):
             return
         if self.supervisor is None:
@@ -371,6 +390,7 @@ class ApprovalBot(discord.Client):
 
 
 async def run_bot(bot: ApprovalBot) -> None:
+    """Log in and stay connected. Returns at once when Discord is not set up."""
     token = bot.cfg.env.get("DISCORD_BOT_TOKEN", "")
     if not bot.enabled:
         log.warning("Discord is not configured; clips will only be saved to disk")

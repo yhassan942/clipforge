@@ -19,11 +19,13 @@ from ..config import get_config
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 
-log = get_logger("transcribe")
+log = get_logger("pipeline.transcribe")
 
 
 @dataclass
 class Word:
+    """One spoken word, when it was said and how sure Whisper is."""
+
     w: str
     start: float
     end: float
@@ -32,13 +34,17 @@ class Word:
 
 @dataclass
 class Transcript:
+    """All words of a piece of footage."""
+
     words: list[Word] = field(default_factory=list)
     language: str = "en"
 
     def text(self) -> str:
+        """The words as one text."""
         return " ".join(w.w for w in self.words)
 
     def to_json(self) -> list[dict]:
+        """The words as they are saved in the database."""
         return [{"w": w.w, "start": round(w.start, 3), "end": round(w.end, 3), "prob": round(w.prob, 3)}
                 for w in self.words]
 
@@ -107,6 +113,7 @@ def _load_model(force_cpu: bool = False):
 
 
 def model_description() -> str:
+    """Which model is loaded, for the log."""
     return _model_name or "not loaded"
 
 
@@ -139,10 +146,12 @@ _waiting_lock = threading.Lock()
 
 
 def clip_jobs_waiting() -> int:
+    """How many clips wait for the GPU. Live listening makes room for them."""
     return _clip_waiting
 
 
 def on_cpu() -> bool:
+    """Did it fall back to the processor?"""
     return "on cpu" in _model_name
 
 

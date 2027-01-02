@@ -16,14 +16,14 @@ from pathlib import Path
 from ..config import Config
 from ..db import Database
 from ..detect.gate import VIEWER_CLUSTER_S, parse_time
+from ..old_videos.replay import Recording, SegmentSignals, load_folder, segment_times, simulate
 from ..pipeline.process import MomentJob
 from ..pipeline.taste import about_taste, decided
-from ..old_videos.replay import Recording, SegmentSignals, load_folder, segment_times, simulate
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from ..watch import LiveStatus
 
-log = get_logger("testset")
+log = get_logger("measure.testset")
 MIN_GAP_S = 60           # two moments closer than this are the same moment
 LABELS = ("good", "bad", "skip")
 ORIGINS = ("past_clip", "viewers", "detector")
@@ -31,6 +31,7 @@ KINDS = ("funny", "rage", "drama", "skill")
 
 
 def home(cfg: Config) -> Path:
+    """data/testset, where the test moments live."""
     return cfg.path("testset")
 
 
@@ -41,6 +42,7 @@ def recording_info(cfg: Config) -> dict[str, dict]:
 
 
 def load_recording(name: str, info: dict, cfg: Config) -> Recording:
+    """One recording, with its signals, viewer clips and chat."""
     status = LiveStatus(info["streamer"], "twitch", info["handle"], title=info.get("title") or "",
                         category=info.get("category") or "", user_id=info.get("user_id") or "")
     rec = load_folder(Path(info["path"]), status, home(cfg) / "signals")
@@ -58,6 +60,7 @@ def load_footage(name: str, info: dict, cfg: Config) -> Recording:
 
 
 def _add_extras(rec: Recording, name: str, cfg: Config) -> None:
+    """Add the viewer clips and chat that were fetched later, when there are any."""
     clips = home(cfg) / "viewer_clips" / f"{name}.json"
     if clips.exists():
         rec.viewer_clips = json.loads(clips.read_text(encoding="utf-8"))
@@ -172,6 +175,7 @@ def extend(cfg: Config, db: Database, names: list[str], total: int, split: str =
 
 
 def _channels(info: dict[str, dict]) -> dict[str, str]:
+    """Which channel each recording is from. Channels, not moments, are split into tuning and held back."""
     return {name: item["handle"].lower() for name, item in info.items()}
 
 
@@ -187,6 +191,7 @@ def _store(cfg: Config, db: Database, chosen: list[dict], recs: dict[str, Record
     folder.mkdir(parents=True, exist_ok=True)
 
     def preview(m: dict) -> tuple[Path, float]:
+        """Make the preview of one moment. Returns the file and where its peak is."""
         # A hash, so neither the file name nor the order hints at the source.
         key = f"{m['recording']}|{m['peak']}".encode()
         out = folder / f"{hashlib.sha256(key).hexdigest()[:16]}.mp4"
@@ -220,6 +225,7 @@ def make_preview(rec: Recording, peak: float, out: Path, cfg: Config) -> float:
 # ---- the owner's own decisions ----------------------------------------------
 
 def decided_folder(cfg: Config) -> Path:
+    """Where the footage of clips you judged is kept."""
     return home(cfg) / "decided"
 
 

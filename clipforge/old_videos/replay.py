@@ -17,27 +17,29 @@ from pathlib import Path
 
 import numpy as np
 
-from ..capture.recorder import RingBuffer, Segment, snapshot
 from ..capture.chat import load_chat_file
+from ..capture.recorder import RingBuffer, Segment, snapshot
 from ..config import Config
 from ..db import Database
 from ..detect.detector import MomentTrigger
 from ..detect.gate import MomentGate, parse_time
+from ..detect.signals import SignalEngine
 from ..pipeline import transcribe as tr
 from ..pipeline.process import MomentJob, process_moment
 from ..pipeline.rank import NotJudged
 from ..pipeline.transcribe import Word
-from ..detect.signals import SignalEngine
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from ..watch import LiveStatus
 
-log = get_logger("replay")
+log = get_logger("old_videos.replay")
 VIEWER_API_DELAY_S = 30      # a viewer clip reaches the API about this long after it is made
 
 
 @dataclass
 class SegmentSignals:
+    """What was measured in one piece of a recording."""
+
     start: float
     end: float
     audio: list[float]
@@ -47,6 +49,8 @@ class SegmentSignals:
 
 @dataclass
 class Recording:
+    """Footage with its signals, ready to run through the live path."""
+
     name: str
     status: LiveStatus
     segments: list[SegmentSignals]
@@ -57,10 +61,12 @@ class Recording:
 
     @property
     def start(self) -> float:
+        """When the footage starts."""
         return self.segments[0].start
 
     @property
     def end(self) -> float:
+        """When the footage ends."""
         return self.segments[-1].end
 
     def footage_start(self, t0: float, t1: float) -> float:
@@ -70,6 +76,7 @@ class Recording:
         return next((s.wall_start for s in self.files if s.wall_end > t0 and s.wall_start < t1), t0)
 
     def cut(self, t0: float, t1: float, out: Path) -> Path | None:
+        """Cut a stretch out of it, from one video file or from the recorded pieces."""
         if self.video:
             out.parent.mkdir(parents=True, exist_ok=True)
             ff.cut(self.video, out, max(0.0, t0), t1 - max(0.0, t0))
@@ -82,6 +89,8 @@ class Recording:
 
 @dataclass
 class Decision:
+    """What the free steps said about one possible moment."""
+
     trigger: MomentTrigger
     step: str                  # "passed" | "no_evidence" | "same_moment"
     evidence: dict
@@ -171,11 +180,13 @@ def simulate(rec: Recording, cfg: Config, *, min_age_s: int | None = None) -> tu
     order = itertools.count()          # breaks ties, so results never depend on comparing triggers
 
     def decided(trigger: MomentTrigger, step: str, ev: dict) -> None:
+        """Note the outcome of one possible moment."""
         t0, t1 = trigger.peak_ts - s.clip.pre_roll_s, trigger.peak_ts + s.clip.post_roll_s
         job = gate.make_job(trigger, Path(), rec.footage_start(t0, t1), ev)
         decisions.append(Decision(trigger, step, ev, gate.candidate_fields(trigger, step, ev), job))
 
     def consider(trigger: MomentTrigger) -> None:
+        """Hold a peak back until its evidence would be in, like a live session does."""
         if gate.open_candidate(trigger):
             heapq.heappush(waiting, (trigger.peak_ts + s.signals.evidence_wait_s, next(order), trigger))
         else:
@@ -217,6 +228,7 @@ def simulate(rec: Recording, cfg: Config, *, min_age_s: int | None = None) -> tu
 
 
 def _file_min_age(rec: Recording, cfg: Config) -> int:
+    """How long to warm up before the first moment."""
     # A short file has no long warm-up to give away.
     return min(cfg.settings.detection.min_session_age_s, int(rec.end - rec.start) // 4)
 

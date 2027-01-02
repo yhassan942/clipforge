@@ -18,6 +18,8 @@ CONFIG_DIR = ROOT / "config"
 
 
 class BufferCfg(BaseModel):
+    """How streams are recorded: length of the pieces, and how many are kept."""
+
     segment_seconds: int = 10
     ring_segments: int = 90
     disk_dir: str = "data/buffers"
@@ -25,6 +27,8 @@ class BufferCfg(BaseModel):
 
 
 class DetectionCfg(BaseModel):
+    """When a peak counts as a possible moment."""
+
     baseline_window_s: int = 300
     weights: dict[str, float] = {"chat": 0.5, "audio": 0.3, "motion": 0.2}
     default_threshold: float = 3.0
@@ -37,6 +41,8 @@ class DetectionCfg(BaseModel):
 
 
 class ClipCfg(BaseModel):
+    """How much footage is saved around a moment, and how long clips are."""
+
     pre_roll_s: float = 45
     post_roll_s: float = 12
     min_len_s: float = 8
@@ -62,6 +68,8 @@ class SignalsCfg(BaseModel):
 
 
 class EditCfg(BaseModel):
+    """Cuts, cold open and zoom."""
+
     jump_cuts: bool = True             # remove dead air
     cold_open: bool = True             # flash the payoff first, when it is visual and spoils nothing
     zoom_on_payoff: bool = True
@@ -73,6 +81,8 @@ class EditCfg(BaseModel):
 
 
 class PipelineCfg(BaseModel):
+    """Waiting and time limits of the clip queue."""
+
     max_job_age_minutes: int = 15      # a moment older than this is stale, skip it (and say so)
     job_timeout_s: int = 300           # a single clip job that runs longer is abandoned
     thread_pool: int = 48
@@ -81,6 +91,8 @@ class PipelineCfg(BaseModel):
 
 
 class TranscribeCfg(BaseModel):
+    """Which Whisper model is used."""
+
     model_gpu: str = "large-v3-turbo"
     compute_type_gpu: str = "int8_float16"
     fallback_model_gpu: str = "distil-large-v3"
@@ -89,6 +101,8 @@ class TranscribeCfg(BaseModel):
 
 
 class RankCfg(BaseModel):
+    """The AI: model, limits and the score a clip needs."""
+
     provider: str = "deepseek"
     model: str = "deepseek-flash"
     temperature: float = 0.0           # the same moment gets the same verdict
@@ -108,6 +122,8 @@ class RankCfg(BaseModel):
 
 
 class RenderCfg(BaseModel):
+    """Size, quality and sound level of the finished video."""
+
     width: int = 1080
     height: int = 1920
     max_fps: int = 60
@@ -123,12 +139,16 @@ class RenderCfg(BaseModel):
 
 
 class WorkersCfg(BaseModel):
+    """How much happens at the same time. Set from the graphics card unless you choose."""
+
     gpu_transcribe_workers: int = 1
     max_concurrent_nvenc: int = 2
     max_concurrent_channels: int = 8
 
 
 class StorageCfg(BaseModel):
+    """Where files go and how much disk they may use."""
+
     data_dir: str = "data"
     max_total_gb: float = 150
     keep_decided: bool = True          # keep a small copy of the footage of clips you judged, for `clipforge eval --split mine`
@@ -136,10 +156,14 @@ class StorageCfg(BaseModel):
 
 
 class ApprovalCfg(BaseModel):
+    """How long a clip waits for your decision."""
+
     expire_minutes: int = 720
 
 
 class PublishCfg(BaseModel):
+    """Where approved clips go, and the rules for auto-post."""
+
     youtube_auto: bool = True          # upload approved clips when YouTube is connected
     youtube_privacy: Literal["public", "unlisted", "private"] = "public"
     instagram_auto: bool = True        # post approved clips when Instagram is connected
@@ -161,6 +185,8 @@ class PublishCfg(BaseModel):
 
 
 class Settings(BaseModel):
+    """All of config/settings.yaml. Anything left out there gets the value written here."""
+
     hardware_profile: str = "auto"
     buffer: BufferCfg = BufferCfg()
     detection: DetectionCfg = DetectionCfg()
@@ -178,11 +204,15 @@ class Settings(BaseModel):
 
 
 class ChannelCfg(BaseModel):
+    """One channel of a streamer."""
+
     platform: str
     handle: str
 
 
 class StreamerCfg(BaseModel):
+    """One streamer in config/watchlist.yaml."""
+
     name: str
     priority: int = 2
     channels: list[ChannelCfg]
@@ -194,6 +224,8 @@ class StreamerCfg(BaseModel):
 
 
 class DiscoveryCategory(BaseModel):
+    """A game or category to look for streams in."""
+
     name: str
     platforms: list[str] = ["twitch"]
     weight: float = 1.0
@@ -201,6 +233,8 @@ class DiscoveryCategory(BaseModel):
 
 
 class DiscoveryCfg(BaseModel):
+    """config/discovery.yaml: finding streams that are not on the watchlist."""
+
     enabled: bool = True
     categories: list[DiscoveryCategory] = []
     exclude_categories: list[str] = []
@@ -248,6 +282,7 @@ PROFILE_ALIASES = {"8gb": "gpu-8gb", "16gb": "gpu-16gb", "24gb": "gpu-24gb", "sm
 
 
 def profile_for_vram(vram_mb: int) -> str:
+    """Which set of limits fits this much graphics memory."""
     if vram_mb >= 20000:
         return "gpu-24gb"
     if vram_mb >= 12000:
@@ -258,6 +293,8 @@ def profile_for_vram(vram_mb: int) -> str:
 
 
 class Config(BaseModel):
+    """Every config file and the keys from .env, in one object."""
+
     settings: Settings
     watchlist: list[StreamerCfg]
     discovery: DiscoveryCfg
@@ -275,6 +312,7 @@ class Config(BaseModel):
 
 
 def _load_yaml(name: str, default):
+    """Read a file from config/, or return the default when it is missing or empty."""
     path = CONFIG_DIR / name
     if not path.exists():
         return default
@@ -283,6 +321,7 @@ def _load_yaml(name: str, default):
 
 
 def _load_env() -> dict[str, str]:
+    """The keys from .env. They are never logged."""
     # Read .env without overriding variables already set in the real environment.
     env: dict[str, str] = {}
     env_file = ROOT / ".env"
@@ -339,6 +378,7 @@ def apply_profile(settings: Settings, explicit: dict | None = None) -> Settings:
 
 @lru_cache(maxsize=1)
 def get_config() -> Config:
+    """The configuration, read once. Restart the app to see changes."""
     raw = _load_yaml("settings.yaml", {})
     settings = apply_profile(Settings(**raw), raw)
     return Config(

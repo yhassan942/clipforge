@@ -12,7 +12,7 @@ from PIL import ImageFont
 
 from ..util.log import get_logger
 
-log = get_logger("textfit")
+log = get_logger("render.textfit")
 
 MAX_WIDTH = 800      # keeps text clear of the app buttons on the right
 MIN_SIZE = 10

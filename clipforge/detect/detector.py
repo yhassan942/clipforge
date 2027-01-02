@@ -8,6 +8,8 @@ import numpy as np
 
 @dataclass
 class MomentTrigger:
+    """A hype peak: when it started, peaked and ended, and how high it got."""
+
     cross_ts: int
     peak_ts: int
     end_ts: int
@@ -41,6 +43,7 @@ class MomentDetector:
         self._last_emit_val = 0.0
 
     def on_tick(self, t: int, hype: float, components: dict[str, float] | None = None) -> MomentTrigger | None:
+        """Feed one second of hype. Returns a trigger once a peak is over, else None."""
         if self.session_start is None:
             self.session_start = t
         if self.paused or t - self.session_start < self.min_age:

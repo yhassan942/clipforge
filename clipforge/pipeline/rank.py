@@ -29,7 +29,7 @@ from ..db import Database
 from ..util.log import get_logger
 from . import proof
 
-log = get_logger("rank")
+log = get_logger("pipeline.rank")
 
 # USD per million tokens for the flash model, peak rate; used only to estimate spend.
 PRICE_IN_PER_M = 0.30
@@ -41,6 +41,8 @@ CHECKS = ("first_line", "one_idea", "clean_end", "no_outside", "length")
 
 
 class Triage(BaseModel):
+    """The short first answer: is this worth a closer look?"""
+
     what_happens: str = ""
     kind: str = "other"
     hook: float = 5
@@ -52,6 +54,8 @@ class Triage(BaseModel):
 
 
 class RankResult(BaseModel):
+    """The judge's answer. Anything missing or out of range is corrected here."""
+
     model_config = ConfigDict(populate_by_name=True)
     what_happens: str = ""
     verdict: str = "post"
@@ -128,6 +132,8 @@ def example_lines(examples: list[Example], kind: str = "", each: int = 6) -> lis
 
 @dataclass
 class RankContext:
+    """Everything the AI gets to see about one moment."""
+
     streamer: str
     platform: str
     tier: int
@@ -159,12 +165,14 @@ class RankContext:
 
 
 def _template(name: str) -> str:
+    """Read one of the instructions in clipforge/prompts."""
     # The same bytes on every call, so DeepSeek's cache can hit; everything
     # that changes goes in the user message.
     return resources.files("clipforge").joinpath(f"prompts/{name}").read_text(encoding="utf-8")
 
 
 def system_prompt(category_hints: dict[str, str], category: str) -> str:
+    """The judge's instructions."""
     return _template("judge_system.txt")
 
 
@@ -181,6 +189,7 @@ def transcript_lines(words: list, gap: float = 0.8, longest: int = 12) -> str:
 
 
 def user_prompt(ctx: RankContext, category_hints: dict[str, str], *, triage: Triage | None = None) -> str:
+    """What is different for every moment: the stream, the words, the sound and the owner's taste."""
     hint = category_hints.get(ctx.category) or category_hints.get("default", "funny moments")
     parts = []
     taste = example_lines(ctx.taste, triage.kind if triage else "")
@@ -264,6 +273,7 @@ def user_content(ctx: RankContext, category_hints: dict[str, str], *, with_frame
 
 
 def _without_frames(ctx: RankContext) -> RankContext:
+    """The same moment without pictures, so the text does not mention any."""
     return replace(ctx, frames=[])
 
 
@@ -277,6 +287,7 @@ def _json_object(text: str) -> dict:
 
 
 def parse_rank_json(text: str) -> RankResult:
+    """Read the judge's answer."""
     return RankResult(**_json_object(text))
 
 
@@ -322,6 +333,7 @@ RETRY_DELAY_S = 2.0
 
 
 def _get_client(cfg: Config):
+    """The connection to DeepSeek, made once."""
     global _client
     if _client is None:
         from openai import AsyncOpenAI
@@ -455,6 +467,7 @@ async def _ask(ctx: RankContext, cfg: Config, db: Database | None, with_frames: 
 
 async def _call(ctx: RankContext, cfg: Config, db: Database | None, with_frames: bool, system: str,
                 triage: Triage | None, parse: Callable, max_tokens: int):
+    """One question to the AI, with its own time limit, read by `parse`."""
     timeout = max(cfg.settings.rank.timeout_s, 40.0) if with_frames else cfg.settings.rank.timeout_s
     think = triage is not None and cfg.settings.rank.judge_thinks
     if think:                       # the thinking counts as reply tokens and takes a while

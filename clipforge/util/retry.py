@@ -11,7 +11,7 @@ from typing import Awaitable, Callable, TypeVar
 from .log import get_logger
 
 T = TypeVar("T")
-log = get_logger("retry")
+log = get_logger("util.retry")
 
 
 async def with_retry(
@@ -22,6 +22,7 @@ async def with_retry(
     base_delay: float = 1.0,
     max_delay: float = 30.0,
 ) -> T:
+    """Call `fn` until it works, waiting longer after each failure. Raises the last error when it never does."""
     last_exc: Exception | None = None
     for attempt in range(1, tries + 1):
         try:

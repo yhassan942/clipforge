@@ -26,6 +26,7 @@ _LINE = re.compile(r"^Dialogue: \d+,([\d:.]+),([\d:.]+),(\w+),[^,]*,\d+,\d+,\d+,
 
 
 def _seconds(stamp: str) -> float:
+    """The subtitle format's time as seconds."""
     h, m, s = stamp.split(":")
     return int(h) * 3600 + int(m) * 60 + float(s)
 
@@ -51,10 +52,12 @@ def text_boxes(ass: str) -> list[tuple[float, float, Px]]:
 
 
 def _hits(a: Px, b: Px) -> bool:
+    """Do two boxes overlap?"""
     return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
 def check_text(ass: str | None, layout: str, faces: list[Px]) -> list[str]:
+    """What is wrong with the text: outside the safe area, over a face, or over other text."""
     problems = []
     boxes = text_boxes(ass) if ass else []
     if any(x < 0 or x + w > 1080 or y < SAFE_TOP or y + h > SAFE_BOTTOM for _, _, (x, y, w, h) in boxes):
@@ -78,6 +81,7 @@ def check_need(need: Px | None) -> list[str]:
 
 
 def longest_still(frames: np.ndarray, fps: float) -> float:
+    """The longest time the picture stands still, in seconds."""
     if len(frames) < 2:
         return 0.0
     change = np.abs(np.diff(frames.astype(np.float32), axis=0)).mean(axis=(1, 2))
@@ -127,6 +131,7 @@ def check_file(clip: Path, source: Path, start: float, end: float, *, expected: 
 
 
 def _source_share(face: FaceResult) -> float:
+    """In how many of the source's frames the streamer's face can be seen, from 0 to 1."""
     if not face.faces or not face.face:
         return 0.0
     if face.kind == "fullcam":

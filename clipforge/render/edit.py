@@ -48,6 +48,8 @@ MIN_SETUP_FOR_COLD = 6.0      # a cold open only helps when the payoff is not al
 
 @dataclass
 class Piece:
+    """One stretch of the footage that plays without a cut."""
+
     src_a: float              # snapshot seconds
     src_b: float
     zoom: float = 1.0
@@ -55,17 +57,21 @@ class Piece:
 
     @property
     def length(self) -> float:
+        """How long it plays."""
         return self.src_b - self.src_a
 
     def to_dict(self) -> dict:
+        """As it is saved in the database."""
         return asdict(self)
 
 
 def single_piece(start: float, end: float) -> list[Piece]:
+    """A plan without any cuts."""
     return [Piece(round(start, 3), round(end, 3))]
 
 
 def _overlap(a0: float, a1: float, b0: float, b1: float) -> tuple[float, float] | None:
+    """Where two stretches overlap, or None."""
     lo, hi = max(a0, b0), min(a1, b1)
     return (lo, hi) if hi > lo else None
 
@@ -93,6 +99,7 @@ def find_cuts(start: float, end: float, words: list[Word], quiet: list[tuple[flo
 
 
 def _plain(word: str) -> str:
+    """A word without punctuation, in lower case."""
     return re.sub(r"[^\w']", "", word.lower().replace("’", "'"))
 
 
@@ -142,6 +149,7 @@ def find_fillers(start: float, end: float, words: list[Word], dips: list[tuple[f
     """Cuts for the wasted words inside [start, end]. Both sides of a cut must
     land in a dip in the sound (`dips`), or it would be heard; if not, it stays."""
     def dip_near(t: float) -> float | None:
+        """The quiet spot nearest to `t`, where a cut cannot be heard."""
         # Inside the dip, not on its edge, where the sound is still falling or already rising.
         spots = [min(max(t, a + min(0.03, (b - a) / 2)), b - min(0.03, (b - a) / 2))
                  for a, b in dips if a - DIP_REACH <= t <= b + DIP_REACH]
@@ -224,6 +232,7 @@ def plan_edit(start: float, end: float, words: list[Word], quiet: list[tuple[flo
 
 
 def pick_style(seed: str) -> str:
+    """Which editing style a clip gets. The same clip always gets the same one."""
     return list(STYLES)[sum(seed.encode()) % len(STYLES)]
 
 
@@ -267,6 +276,7 @@ def add_beats(pieces: list[Piece], words: list[Word], *, max_still: float, style
 
 
 def output_duration(pieces: list[Piece]) -> float:
+    """How long the finished clip is."""
     return round(sum(p.length for p in pieces), 3)
 
 
@@ -296,6 +306,7 @@ def map_words(words: list[Word], pieces: list[Piece]) -> list[Word]:
 
 
 def pieces_from_json(items: list[dict] | None) -> list[Piece] | None:
+    """A saved edit plan, or None when there is none."""
     if not items:
         return None
     return [Piece(float(i["src_a"]), float(i["src_b"]), float(i.get("zoom", 1.0)), i.get("source", "main"))

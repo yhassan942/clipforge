@@ -13,17 +13,17 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .review.discord_bot import ApprovalBot, run_bot
+from .capture.session import ChannelSession
 from .config import ROOT, Config
 from .db import Database
-from .render.longcut import build_longcut
+from .measure.testset import keep_decided
 from .pipeline.process import MomentJob, finish_rerender, process_moment, remember_clips
 from .pipeline.rank import NotJudged
 from .pipeline.taste import learn
-from .posting.queue import NAMES, UPLOADERS, Posting
 from .posting.bundle import make_bundle
-from .capture.session import ChannelSession
-from .measure.testset import keep_decided
+from .posting.queue import NAMES, UPLOADERS, Posting
+from .render.longcut import build_longcut
+from .review.discord_bot import ApprovalBot, run_bot
 from .util.log import get_logger
 from .watch.live import LiveWatcher, pick_slots
 
@@ -34,6 +34,8 @@ EDITOR_ALERT_GAP_S = 30 * 60     # a flapping API must not flood Discord
 
 
 class Supervisor:
+    """The whole running app. Everything else is started from here."""
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.db = Database(cfg.path("clipforge.db"))
@@ -52,6 +54,7 @@ class Supervisor:
         self._editor_alert_at = 0.0
 
     async def submit(self, job: MomentJob) -> None:
+        """Put a moment in line for a worker."""
         # Lower number = processed first: best tier, then biggest moment.
         self._seq += 1
         await self.queue.put((job.tier * 100 - job.hype_peak, self._seq, job))
@@ -141,6 +144,7 @@ class Supervisor:
             ("UPDATE clips SET approval_status = 'expired' WHERE id = ? AND approval_status = 'pending'", (i,)))]
 
     async def _expiry_loop(self) -> None:
+        """Every minute: close clips nobody decided on in time."""
         while True:
             for clip_id in self.expire_old():
                 await self.bot.mark(clip_id, "Expired")
@@ -157,6 +161,7 @@ class Supervisor:
             self.posting.add_auto(clip["id"], targets)
 
     async def _make_longcut(self, streamer: str) -> None:
+        """Answer `!longcut`."""
         clip = await asyncio.to_thread(build_longcut, streamer, self.cfg, self.db)
         if clip:
             await self.bot.post_clip(clip)
@@ -177,6 +182,7 @@ class Supervisor:
                 await asyncio.sleep(10)
 
     async def _watch_loop(self) -> None:
+        """Start and stop sessions as streams go live and end."""
         w = self.cfg.settings.workers
         d = self.cfg.discovery
         while True:
@@ -241,6 +247,7 @@ class Supervisor:
         return found
 
     def _drop(self, job: MomentJob, step: str, why: str) -> None:
+        """Write down at which step a moment ended, and why."""
         if job.candidate_id:
             self.db.update("candidates", job.candidate_id, step=step, reason=why[:500])
 
@@ -275,6 +282,7 @@ class Supervisor:
         self.spawn(resubmit())
 
     async def _worker(self) -> None:
+        """Take one moment at a time from the line and make a clip of it. Several run at once."""
         p = self.cfg.settings.pipeline
         while True:
             _, _, job = await self.queue.get()
@@ -318,6 +326,7 @@ class Supervisor:
                 self.queue.task_done()
 
     def pipeline_summary(self) -> str:
+        """What happened to all moments since the start, as one line."""
         st = self.stats
         return (f"Candidates {st['candidates']} (from viewer clips {st['viewer_clip_triggers']}) · "
                 f"no evidence {st['no_evidence']} · same moment {st['same_moment']} · "
@@ -348,6 +357,7 @@ class Supervisor:
             "SELECT snapshot_path FROM clips WHERE approval_status = 'pending' AND snapshot_path IS NOT NULL")}
 
     async def _dashboard(self) -> None:
+        """Run the web page beside everything else."""
         from .review.dashboard import serve
 
         port = self.cfg.settings.publish.dashboard_port
@@ -414,6 +424,7 @@ class Supervisor:
                 "`!pause posting`, `!resume posting`")
 
     async def run(self) -> None:
+        """Start everything and keep it going until the app is stopped."""
         workers = max(2, self.cfg.settings.workers.max_concurrent_nvenc)
         loop = asyncio.get_running_loop()
         # Every ffmpeg call, transcription and file operation runs in a
@@ -424,6 +435,7 @@ class Supervisor:
         default_handler = loop.get_exception_handler() or (lambda l, ctx: l.default_exception_handler(ctx))
 
         def quiet_handler(l, ctx):
+            """Leave harmless network errors out of the log."""
             # Windows reports every dropped network connection as an error
             # here. The clients reconnect by themselves, so it is only noise.
             if isinstance(ctx.get("exception"), (ConnectionResetError, ConnectionAbortedError)):
@@ -455,6 +467,7 @@ class Supervisor:
 
 
 def _dir_size(path: Path) -> int:
+    """Bytes in a folder."""
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
@@ -479,6 +492,7 @@ def cleanup_disk(cfg: Config, active_buffer_dirs: set[str], keep: set[str] = fro
     # Only what the live app makes counts. Test footage and archives in the same
     # folder are not ours to make room for by deleting clips.
     def used() -> int:
+        """Bytes in all the folders that may be cleaned."""
         return sum(_dir_size(data / name) for name, _ in rules if (data / name).exists())
 
     cap = cfg.settings.storage.max_total_gb * 1e9

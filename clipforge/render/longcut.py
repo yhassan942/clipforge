@@ -11,12 +11,12 @@ from pathlib import Path
 
 from ..config import SHORT_NAMES, Config
 from ..db import Database
-from .captions import _escape, ass_time
-from .render import make_preview
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
+from .captions import _escape, ass_time
+from .render import make_preview
 
-log = get_logger("longcut")
+log = get_logger("render.longcut")
 MIN_LEN, MAX_LEN = 61.0, 90.0
 
 
@@ -38,10 +38,12 @@ def pick_clips(clips: list[dict], min_len: float = MIN_LEN, max_len: float = MAX
 
 
 def category_label(category: str) -> str:
+    """The short name of a game, or its full name."""
     return SHORT_NAMES.get((category or "").lower(), category or "")
 
 
 def longcut_title(streamer: str, count: int, category: str) -> str:
+    """The title of a joined video."""
     label = category_label(category)
     return f"{count} times {streamer} lost it" + (f" in {label}" if label else "")
 

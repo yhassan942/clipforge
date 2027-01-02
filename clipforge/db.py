@@ -12,6 +12,16 @@ import threading
 import time
 from pathlib import Path
 
+# The tables of a new database. Columns added later are in `Database.__init__`.
+#   sessions      every stream that was watched
+#   moments       every hype peak, and how it ended
+#   candidates    every possible moment, with the step that dropped it and why
+#   clips         every finished clip, and what the owner decided
+#   posts         one row per clip and platform: the posting queue
+#   test_moments  the labeled test set (clipforge label, clipforge eval)
+#   switches      settings changed while running, like auto-post and pause
+#   events        errors and warnings, kept for looking back
+#   llm_usage     what the AI cost per day, for the daily limit
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, streamer TEXT, platform TEXT, handle TEXT,
@@ -48,12 +58,16 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     cost_usd REAL DEFAULT 0);
 """
 
+# Columns that hold JSON. Reading a row also gives the decoded value under the name
+# without "_json", so row["state"] is a dict and row["state_json"] is the text.
 JSON_FIELDS = {"transcript_json", "title_options_json", "hashtags_json", "quality_flags_json",
                "timings_json", "components_json", "edit_json", "signals_json", "content_box_json", "look_json",
                "evidence_json", "ratings_json", "state_json", "job_json"}
 
 
 class Database:
+    """One connection to the database, shared by every thread. Each call takes the lock."""
+
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False plus our own lock: worker threads share one connection.
@@ -89,6 +103,7 @@ class Database:
         self.lock = threading.Lock()
 
     def insert(self, table: str, **fields) -> int:
+        """Add a row and return its id. Lists and dicts in `*_json` columns are converted."""
         if table in ("moments", "clips", "posts", "candidates", "test_moments"):
             fields.setdefault("created_at", time.time())
         cols = ", ".join(fields)
@@ -101,6 +116,7 @@ class Database:
             return int(cur.lastrowid)
 
     def update(self, table: str, row_id: int, **fields) -> None:
+        """Change some columns of one row."""
         if table == "candidates":
             fields.setdefault("updated_at", time.time())
         sets = ", ".join(f"{k} = ?" for k in fields)
@@ -130,26 +146,31 @@ class Database:
         return rows[0]["value"] if rows else default
 
     def set_switch(self, name: str, value: str) -> None:
+        """Save a setting for `switch` to read."""
         self.write(("INSERT INTO switches (name, value) VALUES (?, ?) "
                     "ON CONFLICT(name) DO UPDATE SET value = excluded.value", (name, value)))
 
     def get(self, table: str, row_id: int) -> dict | None:
+        """One row by its id, or None."""
         with self.lock:
             row = self.conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
         return self._decode(row)
 
     def query(self, sql: str, params: tuple = ()) -> list[dict]:
+        """Any SELECT, as a list of dicts. Use `write` for changes."""
         with self.lock:
             rows = self.conn.execute(sql, params).fetchall()
         return [self._decode(r) for r in rows]
 
     def event(self, component: str, level: str, message: str) -> None:
+        """Keep an error or warning in the `events` table."""
         with self.lock:
             self.conn.execute("INSERT INTO events (ts, component, level, message) VALUES (?,?,?,?)",
                               (time.time(), component, level, message[:2000]))
             self.conn.commit()
 
     def add_llm_usage(self, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
+        """Add one AI call to today's total."""
         day = time.strftime("%Y-%m-%d")
         with self.lock:
             self.conn.execute(
@@ -161,11 +182,13 @@ class Database:
             self.conn.commit()
 
     def llm_cost_today(self) -> float:
+        """What the AI cost today, in dollars. Compared with the daily limit before each call."""
         rows = self.query("SELECT cost_usd FROM llm_usage WHERE day = ?", (time.strftime("%Y-%m-%d"),))
         return float(rows[0]["cost_usd"]) if rows else 0.0
 
     @staticmethod
     def _decode(row: sqlite3.Row | None) -> dict | None:
+        """A row as a dict, with the JSON columns decoded next to their text."""
         if row is None:
             return None
         out = dict(row)

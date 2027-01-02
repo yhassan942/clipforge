@@ -21,12 +21,12 @@ from ..db import Database
 from ..detect.detector import MomentTrigger
 from ..pipeline.process import process_moment
 from ..pipeline.rank import NotJudged
-from .replay import load_video, simulate
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from ..watch import LiveStatus
+from .replay import load_video, simulate
 
-log = get_logger("popular")
+log = get_logger("old_videos.popular")
 APART_S = 60            # two peaks closer than this are one moment
 LEAD_S, TAIL_S = 180, 45        # footage around a moment: the lead shows what is normal for this stream
 VOD = re.compile(r"twitch\.tv/(?:videos|\w+/v(?:ideo)?)/(\d+)")

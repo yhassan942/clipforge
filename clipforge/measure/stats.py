@@ -34,6 +34,7 @@ def ranking(good: list[float], bad: list[float]) -> float | None:
 
 
 def _groups(clips: list[dict], key) -> list[dict]:
+    """How often clips were approved, per group. `key` names a clip's group; None leaves it out."""
     seen: dict[str, list[int]] = {}
     for c in clips:
         name = key(c)

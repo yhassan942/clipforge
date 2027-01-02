@@ -82,6 +82,7 @@ class ChatSignal:
         self.reactions: dict[int, int] = defaultdict(int)
 
     def add(self, ts: float, text: str, user: str = "") -> None:
+        """Count one chat message, unless it is a bot, a command or a notice."""
         # Bot messages and "!commands" say nothing about the stream.
         if user.lower() in BOTS or text.startswith("!"):
             return
@@ -143,6 +144,7 @@ class ChatSignal:
         return out
 
     def prune(self, before_sec: int) -> None:
+        """Forget seconds that are too old to matter."""
         for store in (self.count, self.hype, self.texts, self.reactions):
             for key in [k for k in store if k < before_sec]:
                 del store[key]
@@ -184,24 +186,29 @@ class SignalEngine:
         self.hype_history: dict[int, float] = {}
 
     def add_chat(self, ts: float, text: str, user: str = "") -> None:
+        """One chat message."""
         self._mark_start(int(ts))
         self.chat.add(ts, text, user)
 
     def add_audio(self, start_sec: int, values: np.ndarray) -> None:
+        """Loudness, one value per second."""
         self._mark_start(start_sec)
         for i, v in enumerate(values):
             self.audio[start_sec + i] = float(v)
 
     def add_motion(self, start_sec: int, values: np.ndarray) -> None:
+        """Picture change, one value per second."""
         self._mark_start(start_sec)
         for i, v in enumerate(values):
             self.motion[start_sec + i] = float(v)
 
     def _mark_start(self, sec: int) -> None:
+        """Remember the first second there is any data for."""
         if self.start_sec is None or sec < self.start_sec:
             self.start_sec = sec
 
     def _history(self, getter, sec: int) -> np.ndarray:
+        """The values of the last few minutes, which say what is normal for this stream."""
         # `is None` matters: a VOD's timeline starts at second 0, which is falsy.
         lo = max(sec - self.window, sec if self.start_sec is None else self.start_sec)
         return np.array([getter(s) for s in range(lo, sec)], dtype=np.float64)
@@ -225,6 +232,7 @@ class SignalEngine:
         return self._z[sec]
 
     def hype(self, sec: int) -> float:
+        """How unusual this second is: chat, sound and movement in one number."""
         chat_z, audio_z, motion_z = self.z_scores(sec)
         recent = [self.z_scores(s) for s in range(sec - 5, sec)]
         weights = self.weights

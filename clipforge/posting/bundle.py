@@ -15,7 +15,7 @@ from ..config import Config
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 
-log = get_logger("publish")
+log = get_logger("posting.bundle")
 PLATFORMS = ["youtube", "tiktok", "instagram", "facebook", "x"]
 DISCORD_FILE_LIMIT_MB = 9.5
 

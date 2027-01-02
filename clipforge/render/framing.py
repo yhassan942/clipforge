@@ -49,6 +49,7 @@ def _flat(lines: np.ndarray) -> np.ndarray:
 
 
 def _bar(flags: np.ndarray) -> int:
+    """How many rows or columns from the edge are empty."""
     n = 0
     for f in flags:
         if not f:
@@ -74,6 +75,7 @@ def content_box(frames: np.ndarray, ignore: Box | None = None) -> Box:
     top, bottom = _bar(rows), _bar(rows[::-1])
 
     def keep(n: int, size: int) -> int:
+        """Ignore bars that are too thin or too thick to be real."""
         share = n / size
         return n if MIN_BAR <= share <= MAX_BAR else 0
 
@@ -181,6 +183,8 @@ def crop_center(keep: float, motion: np.ndarray, need: tuple[float, float] | Non
 
 @dataclass
 class Framing:
+    """The chosen layout, where to crop, and who decided it."""
+
     layout: str
     content: Box = FULL
     crop_x: float | None = None                 # center of the crop, as a fraction of the content's width
@@ -190,9 +194,11 @@ class Framing:
 
     @property
     def full(self) -> bool:
+        """Is the whole picture shown, with nothing cropped off?"""
         return self.layout in ("FACECAM_FIT", "GAMEPLAY_BLUR")
 
     def to_dict(self) -> dict:
+        """As it is saved in the database."""
         return {"crop_x": self.crop_x, "need": list(self.need) if self.need else None, "by": self.by, "why": self.why}
 
 
@@ -211,6 +217,7 @@ def plan_framing(frames: np.ndarray, face, *, note: dict | None = None, editor: 
     by = "note" if note else "auto"
 
     def whole(why: str, by: str = by) -> Framing:
+        """Show everything, because of `why`."""
         return Framing("FACECAM_FIT" if cam else "GAMEPLAY_BLUR", box, None, need, by, why)
 
     if face.kind == "none":

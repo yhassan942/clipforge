@@ -18,11 +18,11 @@ from typing import Callable
 import httpx
 
 from ..config import ROOT
-from .bundle import Posted, PostError
 from ..util.log import get_logger
+from .bundle import Posted, PostError
 from .youtube import save_token
 
-log = get_logger("instagram")
+log = get_logger("posting.instagram")
 TOKEN = ROOT / "config" / "instagram.token.json"
 VERSION = "v27.0"
 GRAPH = f"https://graph.facebook.com/{VERSION}"
@@ -32,6 +32,7 @@ LOGIN_STEP = "Run `clipforge instagram-connect` on the PC. The waiting posts the
 
 
 def is_connected() -> bool:
+    """Has the owner connected an account?"""
     return TOKEN.exists()
 
 

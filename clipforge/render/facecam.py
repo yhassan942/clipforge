@@ -19,7 +19,7 @@ import numpy as np
 
 from ..util.log import get_logger
 
-log = get_logger("facecam")
+log = get_logger("render.facecam")
 
 Face = tuple[float, float, float, float]        # x, y, w, h as fractions of the frame
 MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
@@ -36,6 +36,8 @@ MIN_EDGE_FREE = 0.85           # the same for a box away from every side of the 
 
 @dataclass
 class FaceResult:
+    """Where the streamer's face is, and whether the camera is a small box or the whole screen."""
+
     kind: str                                   # "box" | "fullcam" | "none"
     box: tuple[float, float, float, float] | None = None   # x, y, w, h as fractions of the frame
     face_cx: float = 0.5                        # face center x (fraction), for FULLCAM
@@ -83,10 +85,12 @@ def find_faces(frames: list[np.ndarray], min_score: float = MIN_FACE_SCORE) -> l
 
 
 def _center(f: Face) -> tuple[float, float]:
+    """The middle of a face."""
     return f[0] + f[2] / 2, f[1] + f[3] / 2
 
 
 def _median(faces: list[Face]) -> Face:
+    """The usual place of a face that moves around."""
     return tuple(float(v) for v in np.median(np.array(faces), axis=0))
 
 
@@ -190,6 +194,7 @@ def classify_faces(faces: list[list[Face]], gray: np.ndarray) -> FaceResult:
     boxes = [(found[1], found[0], f) for f in steady[:8]
              if alive(gray, f) and (found := cam_box(gray, f)) and found[1] >= MAYBE_EDGE]
     def touching(box: Face) -> int:
+        """How many edges of the screen a box touches. Webcams usually sit in a corner."""
         x, y, w, h = box
         return (x < 0.02) + (y < 0.02) + (x + w > 0.98) + (y + h > 0.98)
     maybe = any(touching(b[1]) for b in boxes)
@@ -219,6 +224,7 @@ def classify_faces(faces: list[list[Face]], gray: np.ndarray) -> FaceResult:
 
 
 def detect_facecam(video: Path, start: float = 0.0, end: float | None = None) -> FaceResult:
+    """Find the webcam in a stretch of video. "none" when anything goes wrong, so a clip never fails on it."""
     try:
         import cv2
 
