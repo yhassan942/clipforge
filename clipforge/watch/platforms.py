@@ -12,11 +12,12 @@ import time
 
 import httpx
 
+from ..util import ffmpeg as ff
 from ..util.log import get_logger
 from ..util.retry import with_retry
 from . import LiveStatus, stream_url
 
-log = get_logger("watch")
+log = get_logger("watch.platforms")
 TIMEOUT = httpx.Timeout(15.0)
 
 
@@ -31,9 +32,11 @@ class TwitchClient:
 
     @property
     def configured(self) -> bool:
+        """Are the keys in .env?"""
         return bool(self.client_id and self.client_secret)
 
     async def _auth(self) -> dict[str, str]:
+        """The headers for a request, with a new token when the old one is about to end."""
         if time.time() > self._expires - 300:
             resp = await self.http.post("https://id.twitch.tv/oauth2/token", params={
                 "client_id": self.client_id, "client_secret": self.client_secret,
@@ -45,6 +48,7 @@ class TwitchClient:
         return {"Authorization": f"Bearer {self._token}", "Client-Id": self.client_id}
 
     async def _get(self, path: str, params: list[tuple[str, str]]) -> dict:
+        """Ask Twitch something, and try again when it fails."""
         async def call():
             resp = await self.http.get(f"https://api.twitch.tv/helix/{path}", params=params,
                                        headers=await self._auth())
@@ -72,6 +76,7 @@ class TwitchClient:
         return out
 
     async def game_id(self, name: str) -> str | None:
+        """Twitch's number for a game."""
         data = await self._get("games", [("name", name)])
         items = data.get("data", [])
         return items[0]["id"] if items else None
@@ -92,6 +97,7 @@ class TwitchClient:
         return out
 
     async def users(self, logins: list[str]) -> dict[str, dict]:
+        """Look up channels by name. Names that do not exist are missing from the answer."""
         data = await self._get("users", [("login", l) for l in logins])
         return {u["login"].lower(): u for u in data.get("data", [])}
 
@@ -111,9 +117,11 @@ class KickClient:
 
     @property
     def configured(self) -> bool:
+        """Are the keys in .env?"""
         return bool(self.client_id and self.client_secret)
 
     async def _auth(self) -> dict[str, str]:
+        """The headers for a request, with a new token when the old one is about to end."""
         if time.time() > self._expires - 300:
             resp = await self.http.post("https://id.kick.com/oauth/token", data={
                 "client_id": self.client_id, "client_secret": self.client_secret,
@@ -150,7 +158,7 @@ def _ytdlp_live_info(handle: str) -> dict | None:
     Costs no YouTube API quota."""
     try:
         proc = subprocess.run(
-            ["yt-dlp", "--dump-json", "--no-download", "--no-warnings", "--playlist-items", "1",
+            [ff.tool("yt-dlp"), "--dump-json", "--no-download", "--no-warnings", "--playlist-items", "1",
              stream_url("youtube", handle)],
             capture_output=True, text=True, timeout=45)
     except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -164,6 +172,7 @@ def _ytdlp_live_info(handle: str) -> dict | None:
 
 
 async def youtube_status(handle: str) -> dict:
+    """Is this YouTube channel live? Asked through yt-dlp, which needs no key."""
     info = await asyncio.to_thread(_ytdlp_live_info, handle)
     if not info or not info.get("is_live"):
         return {"is_live": False}
@@ -174,6 +183,7 @@ async def youtube_status(handle: str) -> dict:
 
 
 def status_from_twitch(item: dict, streamer: str | None = None, **kw) -> LiveStatus:
+    """Twitch's answer as a `LiveStatus`."""
     return LiveStatus(
         streamer=streamer or item.get("user_name", item["user_login"]), platform="twitch",
         handle=item["user_login"], is_live=True, title=item.get("title", ""),

@@ -10,7 +10,7 @@ from ..util.log import get_logger
 from . import LiveStatus, stream_url
 from .platforms import KickClient, TwitchClient, status_from_twitch, youtube_status
 
-log = get_logger("watch")
+log = get_logger("watch.live")
 
 
 def category_allowed(streamer: StreamerCfg, category: str, title: str) -> bool:
@@ -74,6 +74,8 @@ def pick_slots(priority_live: list[LiveStatus], candidates: list[LiveStatus], cu
 
 
 class LiveWatcher:
+    """Knows who is live, from the watchlist and from discovery."""
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
         env = cfg.env

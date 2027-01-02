@@ -1,7 +1,7 @@
 """Renders the final vertical clip with one ffmpeg command.
 
 Four layouts:
-- FACECAM_SPLIT: facecam on top, the middle of the gameplay below (the classic streamer-clip look).
+- FACECAM_SPLIT: facecam on top, the part of the gameplay with the action below (the classic streamer-clip look).
 - FACECAM_FIT: facecam on top, the WHOLE screen fitted below over a blurred
   copy. For screen shares, browsers and videos, where a center crop would cut
   off what the streamer is showing.
@@ -25,7 +25,7 @@ from .edit import Piece, output_duration, single_piece
 from .facecam import FaceResult
 from .framing import FULL, Box, remap_face
 
-log = get_logger("render")
+log = get_logger("render.render")
 
 LAYOUTS = ["FACECAM_SPLIT", "FACECAM_FIT", "GAMEPLAY_BLUR", "FULLCAM"]
 TOP_H = 640      # facecam region height in FACECAM_SPLIT
@@ -41,36 +41,97 @@ def choose_layout(face: FaceResult, full_view: bool = False) -> str:
 
 
 def _even(value: float) -> int:
+    """Video sizes have to be even numbers."""
     return max(2, int(value) // 2 * 2)
 
 
 def _blur_fill(src: str, out: str, w: int, h: int, t: str) -> str:
     """[src] fitted inside w x h, whole and uncropped, over a blurred copy."""
+    # Blurred at a quarter of the size: it looks the same and renders much faster.
+    qw, qh = _even(w / 4), _even(h / 4)
     return (f"[{src}]split=2[bs{out}{t}][fs{out}{t}];"
-            f"[bs{out}{t}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"boxblur=24:4,eq=brightness=-0.08[bb{out}{t}];"
+            f"[bs{out}{t}]scale={qw}:{qh}:force_original_aspect_ratio=increase,crop={qw}:{qh},"
+            f"boxblur=6:4,eq=brightness=-0.08,scale={w}:{h}:flags=bicubic,setsar=1[bb{out}{t}];"
             f"[fs{out}{t}]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic"
             f"[ff{out}{t}];"
             f"[bb{out}{t}][ff{out}{t}]overlay=(W-w)/2:(H-h)/2,setsar=1[{out}]")
 
 
-def _facecam_crop(face_box: Box, src_w: int, src_h: int, out_w: int) -> tuple[int, int, int, int]:
+FACE_TOP = 250   # Instagram covers what is above this line
+
+
+def _facecam_crop(face_box: Box, src_w: int, src_h: int, out_w: int,
+                  face: Box | None = None) -> tuple[int, int, int, int]:
+    """The part of the webcam that fills the top region: never outside the
+    webcam's own borders, and with the face as far below Instagram's bar as the
+    webcam allows."""
     fx, fy, fw, fh = face_box
-    # Facecam crop, widened or heightened to the top region's aspect ratio.
     target = out_w / TOP_H
-    cw, ch = fw * src_w, fh * src_h
-    if cw / ch < target:
-        cw = min(src_w, ch * target)
-    else:
-        ch = min(src_h, cw / target)
-    cx = min(max(fx * src_w + fw * src_w / 2 - cw / 2, 0), src_w - cw)
-    cy = min(max(fy * src_h + fh * src_h / 2 - ch / 2, 0), src_h - ch)
-    return _even(cw), _even(ch), int(cx), int(cy)
+    bx, by, bw, bh = fx * src_w, fy * src_h, fw * src_w, fh * src_h
+    big_w = min(bw, bh * target)                    # the largest crop of the right shape
+    if not face:
+        cw, ch = big_w, big_w / target
+        return _even(cw), _even(ch), int(bx + (bw - cw) / 2), int(by + (bh - ch) / 2)
+    x, y, w, h = face[0] * src_w, face[1] * src_h, face[2] * src_w, face[3] * src_h
+    best = None
+    for share in (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7):
+        cw, ch = big_w * share, big_w * share / target
+        scale = TOP_H / ch
+        # Highest crop that still shows the chin: the face sits as low as it can.
+        cy = min(max(by, y + h * 1.08 - ch), by + bh - ch)
+        cy = max(cy, by)
+        for top in {cy, min(max(y - FACE_TOP / scale, cy), by + bh - ch)}:
+            hidden = max(0.0, FACE_TOP - (y - top) * scale) / (h * scale)         # share of the face under the bar
+            lost = max(0.0, (y + h) - (top + ch)) / h + max(0.0, top - y) / h
+            cost = min(1.0, hidden) + 4 * lost + 1.2 * (1 - share)
+            if best is None or cost < best[0] - 1e-6:
+                best = (cost, cw, ch, top)
+    _, cw, ch, top = best
+    left = min(max(x + w / 2 - cw / 2, bx), bx + bw - cw)
+    return _even(cw), _even(ch), int(left), int(top)
+
+
+def screen_window(layout: str, src_w: int, src_h: int, face: FaceResult, crop_x: float | None) -> tuple[float, float]:
+    """(left, width) of the vertical slice a cropping layout takes from the picture."""
+    width = min(src_w, src_h * 1080 / (BOTTOM_H if layout == "FACECAM_SPLIT" else 1920))
+    middle = crop_x if crop_x is not None else face.face_cx if layout == "FULLCAM" else 0.5
+    return min(max(middle * src_w - width / 2, 0), src_w - width), width
+
+
+def output_box(b: Box, layout: str, src_w: int, src_h: int, face: FaceResult, content: Box | None,
+               crop_x: float | None) -> Box:
+    """Where a part of the source (fractions) lands in the 1080x1920 clip, in
+    pixels, unclipped. For the screen part of the layout, not the webcam."""
+    cx, cy, cw, ch = content or FULL
+    pw, ph = cw * src_w, ch * src_h
+    x, y = (b[0] - cx) * src_w, (b[1] - cy) * src_h
+    w, h = b[2] * src_w, b[3] * src_h
+    if layout in ("FACECAM_SPLIT", "FULLCAM"):
+        left, _ = screen_window(layout, int(pw), int(ph), face, crop_x)
+        top, room = (TOP_H, BOTTOM_H) if layout == "FACECAM_SPLIT" else (0, 1920)
+        z = room / ph
+        return (x - left) * z, top + y * z, w * z, h * z
+    top, room = (TOP_H, BOTTOM_H) if layout == "FACECAM_FIT" else (0, 1920)
+    z = min(1080 / pw, room / ph)
+    return (1080 - pw * z) / 2 + x * z, top + (room - ph * z) / 2 + y * z, w * z, h * z
+
+
+def face_in_output(layout: str, src_w: int, src_h: int, face: FaceResult, content: Box | None = None,
+                   crop_x: float | None = None) -> Box | None:
+    """The streamer's face in the finished clip, in pixels."""
+    if not face.face:
+        return None
+    if layout in ("FACECAM_SPLIT", "FACECAM_FIT") and face.box:
+        cw, ch, x, y = _facecam_crop(face.box, src_w, src_h, 1080, face.reach or face.face)
+        z = TOP_H / ch
+        f = face.face
+        return (f[0] * src_w - x) * z, (f[1] * src_h - y) * z, f[2] * src_w * z, f[3] * src_h * z
+    return output_box(face.face, layout, src_w, src_h, face, content, crop_x)
 
 
 def layout_chain(layout: str, src_w: int, src_h: int, face: FaceResult, *, src: str = "0:v",
                  out: str = "v0", tag: str = "", out_w: int = 1080, out_h: int = 1920,
-                 content: Box | None = None) -> str:
+                 content: Box | None = None, crop_x: float | None = None) -> str:
     """The filters that turn one 16:9 input into 9:16, from [src] to [out].
     `tag` keeps internal labels unique when the graph uses two inputs.
     `content` is the part of the frame with picture in it; the empty bars
@@ -82,8 +143,8 @@ def layout_chain(layout: str, src_w: int, src_h: int, face: FaceResult, *, src: 
         if cam:
             pre = f"[{src}]split=2[cam{t}][scr{t}];"
             return pre + _layout(layout, f"scr{t}", src_w, src_h, face, out=out, t=t, out_w=out_w,
-                                 out_h=out_h, cam=(f"cam{t}", src_w, src_h))
-        return _layout(layout, src, src_w, src_h, face, out=out, t=t, out_w=out_w, out_h=out_h)
+                                 out_h=out_h, cam=(f"cam{t}", src_w, src_h), crop_x=crop_x)
+        return _layout(layout, src, src_w, src_h, face, out=out, t=t, out_w=out_w, out_h=out_h, crop_x=crop_x)
 
     x, y, w, h = content
     ox, oy = int(x * src_w) // 2 * 2, int(y * src_h) // 2 * 2
@@ -92,33 +153,30 @@ def layout_chain(layout: str, src_w: int, src_h: int, face: FaceResult, *, src: 
     if cam:
         pre = f"[{src}]split=2[cam{t}][raw{t}];[raw{t}]{crop}[scr{t}];"
         return pre + _layout(layout, f"scr{t}", cw, ch, face, out=out, t=t, out_w=out_w, out_h=out_h,
-                             cam=(f"cam{t}", src_w, src_h))
+                             cam=(f"cam{t}", src_w, src_h), crop_x=crop_x)
     face = FaceResult(face.kind, remap_face(face.box, content), min(max((face.face_cx - x) / w, 0.0), 1.0))
     return f"[{src}]{crop}[scr{t}];" + _layout(layout, f"scr{t}", cw, ch, face, out=out, t=t,
-                                                out_w=out_w, out_h=out_h)
+                                                out_w=out_w, out_h=out_h, crop_x=crop_x)
 
 
 def _layout(layout: str, src: str, src_w: int, src_h: int, face: FaceResult, *, out: str, t: str,
-            out_w: int, out_h: int, cam: tuple[str, int, int] | None = None) -> str:
+            out_w: int, out_h: int, cam: tuple[str, int, int] | None = None, crop_x: float | None = None) -> str:
     """`src` is the screen picture; `cam` is (label, width, height) of the
     full frame the facecam is cut from."""
     if cam and layout in ("FACECAM_FIT", "FACECAM_SPLIT"):
         cam_src, full_w, full_h = cam
-        fw, fh, fx, fy = _facecam_crop(face.box, full_w, full_h, out_w)
+        fw, fh, fx, fy = _facecam_crop(face.box, full_w, full_h, out_w, face.reach or face.face)
         top = f"[{cam_src}]crop={fw}:{fh}:{fx}:{fy},scale={out_w}:{TOP_H}:flags=bicubic,setsar=1[top{t}];"
         if layout == "FACECAM_FIT":
             bottom = _blur_fill(src, f"bot{t}", out_w, out_h - TOP_H, t) + ";"
         else:
-            # Gameplay crop: a tall slice from the middle of the screen, where
-            # the action usually is.
-            gw = min(src_w, src_h * out_w / BOTTOM_H)
-            gx = (src_w - gw) / 2
+            # Gameplay crop: a tall slice of the screen, where the action is.
+            gx, gw = screen_window(layout, src_w, src_h, face, crop_x)
             bottom = (f"[{src}]crop={_even(gw)}:{_even(src_h)}:{int(gx) // 2 * 2}:0,"
                       f"scale={out_w}:{BOTTOM_H}:flags=bicubic,setsar=1[bot{t}];")
         return top + bottom + f"[top{t}][bot{t}]vstack=inputs=2[{out}]"
     if layout == "FULLCAM":
-        cw = min(src_w, src_h * out_w / out_h)
-        cx = min(max(face.face_cx * src_w - cw / 2, 0), src_w - cw)
+        cx, cw = screen_window(layout, src_w, src_h, face, crop_x)
         return f"[{src}]crop={_even(cw)}:{_even(src_h)}:{int(cx)}:0,scale={out_w}:{out_h}:flags=bicubic,setsar=1[{out}]"
     return _blur_fill(src, out, out_w, out_h, t)
 
@@ -134,15 +192,18 @@ def video_filter(layout: str, src_w: int, src_h: int, face: FaceResult, ass_name
     return chain + ";[v0]null[v]"
 
 
-def _zoom(z: float, out_w: int, out_h: int) -> str:
+def _zoom(z: float, out_w: int, out_h: int, still: tuple[float, float] = (0.5, 0.5)) -> str:
+    """A closer crop. `still` is the point (fractions of the clip) that stays where it is."""
     if z <= 1.001:
         return ""
-    return f",scale=trunc(iw*{z:.3f}/2)*2:trunc(ih*{z:.3f}/2)*2,crop={out_w}:{out_h},setsar=1"
+    return (f",scale=trunc(iw*{z:.3f}/2)*2:trunc(ih*{z:.3f}/2)*2,"
+            f"crop={out_w}:{out_h}:(iw-ow)*{still[0]:.3f}:(ih-oh)*{still[1]:.3f},setsar=1")
 
 
 def edit_graph(pieces: list[Piece], layout: str, src_w: int, src_h: int, face: FaceResult,
                ass_name: str | None, *, has_audio: bool, offsets: dict[str, float], lufs: float,
-               out_w: int = 1080, out_h: int = 1920, content: Box | None = None) -> str:
+               out_w: int = 1080, out_h: int = 1920, content: Box | None = None,
+               crop_x: float | None = None, still: tuple[float, float] = (0.5, 0.5)) -> str:
     """One filter graph that plays the pieces in order and adds captions.
 
     Main pieces come from input 0 and the cold open from input 1. The layout
@@ -160,7 +221,7 @@ def edit_graph(pieces: list[Piece], layout: str, src_w: int, src_h: int, face: F
         tag = "c" if src_name == "cold" else "m"
         off = offsets[src_name]
         graph.append(layout_chain(layout, src_w, src_h, face, src=f"{idx}:v", out=f"L{tag}", tag=tag,
-                                  out_w=out_w, out_h=out_h, content=content))
+                                  out_w=out_w, out_h=out_h, content=content, crop_x=crop_x))
         n = len(group)
         vnames = [f"s{tag}{i}" for i in range(n)]
         anames = [f"r{tag}{i}" for i in range(n)]
@@ -172,7 +233,7 @@ def edit_graph(pieces: list[Piece], layout: str, src_w: int, src_h: int, face: F
         for i, p in enumerate(group):
             a, b = max(0.0, p.src_a - off), max(0.0, p.src_b - off)
             graph.append(f"[{vnames[i]}]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS"
-                         f"{_zoom(p.zoom, out_w, out_h)}[pv{tag}{i}]")
+                         f"{_zoom(p.zoom, out_w, out_h, still)}[pv{tag}{i}]")
             if has_audio:
                 fade = min(0.01, (b - a) / 4)
                 graph.append(f"[{anames[i]}]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS,"
@@ -190,6 +251,8 @@ def edit_graph(pieces: list[Piece], layout: str, src_w: int, src_h: int, face: F
 
 @dataclass
 class RenderResult:
+    """The finished files and how they were made."""
+
     path: Path
     preview_path: Path
     layout: str
@@ -201,7 +264,8 @@ class RenderResult:
 def render_clip(snapshot: Path, start: float, end: float, *, layout: str, face: FaceResult,
                 ass_text: str | None, out_path: Path, cfg: RenderCfg,
                 plan: list[Piece] | None = None, info: dict | None = None,
-                content: Box | None = None) -> RenderResult:
+                content: Box | None = None, crop_x: float | None = None,
+                still: tuple[float, float] = (0.5, 0.5)) -> RenderResult:
     """Render the clip. `plan` is the edit (jump cuts, cold open, zoom); with
     no plan, [start, end] plays straight through. Blocking: call it from a
     worker thread.
@@ -237,6 +301,7 @@ def render_clip(snapshot: Path, start: float, end: float, *, layout: str, face: 
     cold = [p for p in pieces if p.source == "cold"]
 
     def command(fast_seek: bool, gpu: bool) -> list[str]:
+        """The whole ffmpeg command. `fast_seek` and `gpu` are turned off when a try fails."""
         # Recorded live video can contain damaged frames. Tolerate them
         # instead of failing the whole clip.
         args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-max_error_rate", "1.0"]
@@ -259,7 +324,7 @@ def render_clip(snapshot: Path, start: float, end: float, *, layout: str, face: 
             offsets.setdefault("cold", 0.0)
         graph = edit_graph(pieces, layout, info["width"], info["height"], face, ass_name,
                            has_audio=info["has_audio"], offsets=offsets, lufs=cfg.loudness_lufs,
-                           out_w=cfg.width, out_h=cfg.height, content=content)
+                           out_w=cfg.width, out_h=cfg.height, content=content, crop_x=crop_x, still=still)
         args += ["-filter_complex", graph, "-map", "[v]"]
         if info["has_audio"]:
             args += ["-map", "[a]", "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]

@@ -1,5 +1,7 @@
 # Things a streamer says when something clip-worthy just happened.
-# Matched against the live transcript, lowercase, whole words.
+# Matched against the live transcript, lowercase, whole words, and only when
+# said as a short reaction of its own (a pause or punctuation on both sides).
+# Leave out words like "laughing": the transcriber writes speech, not sounds.
 
 # Asking for a clip is strong evidence on its own.
 clip_requests:
@@ -14,8 +16,8 @@ clip_requests:
   - that's a clip
   - thats a clip
 
-# Reactions count as one signal. "bro", "dude", "nah", "holy" and "yo" only
-# count when said on their own, not mid-sentence.
+# Reactions count as one signal. "bro", "dude", "nah", "holy" and "yo" need a
+# real pause on both sides, because people also use them to start sentences.
 reactions:
   - no way
   - bro what
@@ -41,9 +43,6 @@ reactions:
   - lets go
   - haha
   - hahaha
-  - laughs
-  - laughing
-  - screams
   - holy
   - bro
   - dude

@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from functools import lru_cache
 from pathlib import Path
@@ -18,15 +19,24 @@ import numpy as np
 
 from .log import get_logger
 
-log = get_logger("ffmpeg")
+log = get_logger("util.ffmpeg")
 
 
 class FFmpegError(RuntimeError):
+    """ffmpeg failed. The message holds its last lines."""
+
     pass
 
 
-def have(tool: str) -> bool:
-    return shutil.which(tool) is not None
+def tool(name: str) -> str:
+    """Path of a command-line program. pip puts streamlink and yt-dlp next to
+    this Python, which is not on PATH unless the environment is activated."""
+    return shutil.which(name, path=str(Path(sys.executable).parent)) or shutil.which(name) or name
+
+
+def have(name: str) -> bool:
+    """Is this program installed?"""
+    return shutil.which(tool(name)) is not None
 
 
 def run(args: list[str], *, cwd: Path | None = None, timeout: float = 300) -> subprocess.CompletedProcess:
@@ -235,8 +245,37 @@ def quiet_intervals(path: Path, *, start: float = 0, duration: float | None = No
     return quiet_from_samples(samples, 16000, step=step, below_median_db=below_median_db, min_len=min_len)
 
 
+def sound_dips(path: Path, *, start: float, duration: float, below_db: float = 10) -> list[tuple[float, float]]:
+    """Short dips in the sound, in seconds relative to `start`: where a cut is not heard."""
+    try:
+        raw = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-i", str(path), "-t", f"{duration:.3f}",
+                   "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], timeout=120).stdout
+    except FFmpegError:
+        return []
+    return dips_from_samples(np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0, 16000, below_db=below_db)
+
+
+def dips_from_samples(samples: np.ndarray, rate: int, *, below_db: float = 10, around_s: float = 1.0,
+                      step: float = 0.02) -> list[tuple[float, float]]:
+    """Stretches at least `below_db` under the sound of the second on either side.
+    Measured against what is next to it, so music or a scream elsewhere in the
+    clip does not matter."""
+    win = int(rate * step)
+    n = len(samples) // win if win else 0
+    if n == 0:
+        return []
+    power = np.mean(samples[: n * win].reshape(n, win).astype(np.float64) ** 2, axis=1) + 1e-10
+    reach = int(around_s / step)
+    total = np.concatenate([[0.0], np.cumsum(power)])
+    lo, hi = np.maximum(np.arange(n) - reach, 0), np.minimum(np.arange(n) + reach + 1, n)
+    low = 10 * np.log10(power) <= 10 * np.log10((total[hi] - total[lo]) / (hi - lo)) - below_db
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], low, [False]]).astype(int)))
+    return [(float(a * step), float(b * step)) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 2]
+
+
 def quiet_from_samples(samples: np.ndarray, rate: int, *, step: float = 0.05, below_median_db: float = 10,
                        min_len: float = 0.3) -> list[tuple[float, float]]:
+    """The quiet stretches in a piece of sound, compared with how loud it usually is."""
     win = int(rate * step)
     n = len(samples) // win if win else 0
     if n == 0:

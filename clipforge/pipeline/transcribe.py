@@ -19,11 +19,13 @@ from ..config import get_config
 from ..util import ffmpeg as ff
 from ..util.log import get_logger
 
-log = get_logger("transcribe")
+log = get_logger("pipeline.transcribe")
 
 
 @dataclass
 class Word:
+    """One spoken word, when it was said and how sure Whisper is."""
+
     w: str
     start: float
     end: float
@@ -32,14 +34,19 @@ class Word:
 
 @dataclass
 class Transcript:
+    """All words of a piece of footage."""
+
     words: list[Word] = field(default_factory=list)
     language: str = "en"
 
     def text(self) -> str:
+        """The words as one text."""
         return " ".join(w.w for w in self.words)
 
     def to_json(self) -> list[dict]:
-        return [{"w": w.w, "start": round(w.start, 3), "end": round(w.end, 3)} for w in self.words]
+        """The words as they are saved in the database."""
+        return [{"w": w.w, "start": round(w.start, 3), "end": round(w.end, 3), "prob": round(w.prob, 3)}
+                for w in self.words]
 
 
 _model = None
@@ -106,6 +113,7 @@ def _load_model(force_cpu: bool = False):
 
 
 def model_description() -> str:
+    """Which model is loaded, for the log."""
     return _model_name or "not loaded"
 
 
@@ -121,6 +129,16 @@ def decode_audio(path: Path) -> np.ndarray:
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def spread_words(lines: list[Word]) -> list[Word]:
+    """Whole lines as single words, their time shared evenly."""
+    out = []
+    for line in lines:
+        parts = line.w.split()
+        step = (line.end - line.start) / max(1, len(parts))
+        out += [Word(w, line.start + i * step, line.start + (i + 1) * step) for i, w in enumerate(parts)]
+    return out
+
+
 # Clip jobs come first on the GPU. The live transcriber (which listens to
 # every segment of every stream) waits while any clip job wants the GPU.
 _clip_waiting = 0
@@ -128,10 +146,12 @@ _waiting_lock = threading.Lock()
 
 
 def clip_jobs_waiting() -> int:
+    """How many clips wait for the GPU. Live listening makes room for them."""
     return _clip_waiting
 
 
 def on_cpu() -> bool:
+    """Did it fall back to the processor?"""
     return "on cpu" in _model_name
 
 
@@ -190,6 +210,12 @@ def transcribe_audio(audio: np.ndarray, *, low_priority: bool = False, _retry_on
                 else:
                     words.append(Word(segment.text.strip(), float(segment.start), float(segment.end)))
     except Exception as exc:
+        if word_timestamps and isinstance(exc, IndexError):
+            # faster-whisper crashes when a line gets no word times back. Take
+            # whole lines and spread their words evenly: good enough to judge by.
+            log.warning("no word times for this audio (%s); using line times", exc)
+            t = transcribe_audio(audio, low_priority=low_priority, _retry_on_cpu=_retry_on_cpu, word_timestamps=False)
+            return Transcript(spread_words(t.words), t.language)
         if _retry_on_cpu and any(k in str(exc).lower() for k in ("cublas", "cudnn", "cuda", "cannot be loaded")):
             # The GPU libraries are missing. Captions on the CPU are slower
             # and a little less accurate, but far better than none.

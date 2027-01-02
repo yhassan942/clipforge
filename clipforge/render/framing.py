@@ -1,5 +1,10 @@
 """Makes sure the vertical crop shows what matters.
 
+`plan_framing` puts it together: which layout, where the crop sits, and which
+part of the screen must stay visible. It uses the AI's note on what matters
+(pipeline/look.py) when there is one, else where the picture moves. When the
+answer does not fit the crop, or nothing is clear, the whole screen shows.
+
 Two checks run on small grayscale frames from the final cut:
 
 - `content_box`: finds empty bars around the picture (black or any flat
@@ -16,6 +21,8 @@ The AI editor, when it sees the frames, makes the second call itself; the
 heuristic here is the fallback when it cannot.
 """
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -42,6 +49,7 @@ def _flat(lines: np.ndarray) -> np.ndarray:
 
 
 def _bar(flags: np.ndarray) -> int:
+    """How many rows or columns from the edge are empty."""
     n = 0
     for f in flags:
         if not f:
@@ -67,6 +75,7 @@ def content_box(frames: np.ndarray, ignore: Box | None = None) -> Box:
     top, bottom = _bar(rows), _bar(rows[::-1])
 
     def keep(n: int, size: int) -> int:
+        """Ignore bars that are too thin or too thick to be real."""
         share = n / size
         return n if MIN_BAR <= share <= MAX_BAR else 0
 
@@ -129,3 +138,129 @@ def remap_face(face_box: Box | None, box: Box) -> Box | None:
     nw, nh = fw / bw, fh / bh
     nx, ny = min(max(nx, 0.0), 1.0), min(max(ny, 0.0), 1.0)
     return (nx, ny, min(nw, 1.0 - nx), min(nh, 1.0 - ny))
+
+
+MARGIN = 0.02            # room kept either side of a measured face; the note's columns are already rounded outward
+MIN_MOTION_SHARE = 0.6   # the crop must hold this much of the movement, or it is not where the action is
+
+
+def motion_columns(frames: np.ndarray, box: Box = FULL, ignore: Box | None = None) -> np.ndarray:
+    """How much each column of the picture changes over the clip, left to right.
+    The facecam (`ignore`) has its own place in the layout, so it does not count."""
+    if frames.ndim != 3 or len(frames) < 2:
+        return np.zeros(0)
+    _, h, w = frames.shape
+    change = np.abs(np.diff(frames.astype(np.float32), axis=0))
+    change = np.where(change > 12, change, 0).mean(axis=0)      # small changes are compression noise
+    if ignore:
+        x, y, bw, bh = ignore
+        change[int(y * h): int(np.ceil((y + bh) * h)), int(x * w): int(np.ceil((x + bw) * w))] = 0
+    x, y, bw, bh = box
+    return change[int(y * h): int((y + bh) * h), int(x * w): int((x + bw) * w)].sum(axis=0)
+
+
+def crop_center(keep: float, motion: np.ndarray, need: tuple[float, float] | None = None) -> tuple[float, float]:
+    """(center of the crop, share of the movement it holds), as fractions of the
+    picture's width. `need` (left, right) always stays inside the crop."""
+    lo, hi = keep / 2, 1 - keep / 2
+    if need:
+        lo, hi = max(lo, min(hi, need[1] - keep / 2)), min(hi, max(lo, need[0] + keep / 2))
+        lo, hi = min(lo, hi), max(lo, hi)
+    aim = (need[0] + need[1]) / 2 if need else 0.5
+    total = float(motion.sum()) if len(motion) else 0.0
+    if total <= 0:
+        return min(max(aim, lo), hi), 1.0
+    sums = np.concatenate([[0.0], np.cumsum(motion)]) / total
+    at = np.linspace(0, 1, len(sums))
+    best = None
+    for c in np.linspace(lo, hi, 41):
+        held = float(np.interp(c + keep / 2, at, sums) - np.interp(c - keep / 2, at, sums))
+        rating = held - 0.15 * abs(c - aim)         # equal movement: stay near the middle of what matters
+        if best is None or rating > best[0]:
+            best = (rating, float(c), held)
+    return best[1], best[2]
+
+
+@dataclass
+class Framing:
+    """The chosen layout, where to crop, and who decided it."""
+
+    layout: str
+    content: Box = FULL
+    crop_x: float | None = None                 # center of the crop, as a fraction of the content's width
+    need: tuple[float, float] | None = None     # left and right of what must show, as fractions of the full frame
+    by: str = "auto"                            # who decided: "note", "editor", "auto", "safe"
+    why: str = ""
+
+    @property
+    def full(self) -> bool:
+        """Is the whole picture shown, with nothing cropped off?"""
+        return self.layout in ("FACECAM_FIT", "GAMEPLAY_BLUR")
+
+    def to_dict(self) -> dict:
+        """As it is saved in the database."""
+        return {"crop_x": self.crop_x, "need": list(self.need) if self.need else None, "by": self.by, "why": self.why}
+
+
+def _inside(need: tuple[float, float], box: Box) -> tuple[float, float]:
+    """A left and right of the full frame, on the content's own scale."""
+    return tuple(min(1.0, max(0.0, (v - box[0]) / box[2])) for v in need)
+
+
+def plan_framing(frames: np.ndarray, face, *, note: dict | None = None, editor: str = "") -> Framing:
+    """`face` is a FaceResult, `note` the AI's answer on what must stay visible,
+    `editor` the judge's "full" or "center", used when there is no note."""
+    cam = face.box if face.kind == "box" else None
+    box = content_box(frames, ignore=cam)
+    n, h, w = frames.shape if frames.ndim == 3 else (0, 9, 16)
+    need = tuple(note["need"]) if note and note.get("need") else None
+    by = "note" if note else "auto"
+
+    def whole(why: str, by: str = by) -> Framing:
+        """Show everything, because of `why`."""
+        return Framing("FACECAM_FIT" if cam else "GAMEPLAY_BLUR", box, None, need, by, why)
+
+    if face.kind == "none":
+        return whole("no webcam found")
+    if face.kind == "box":
+        if note and note.get("camera") in ("full", "mixed"):
+            return Framing("GAMEPLAY_BLUR", box, None, need, by, "the camera fills the screen in part of the clip")
+        keep = crop_fraction("FACECAM_SPLIT", box[2] * w, box[3] * h)
+        motion = motion_columns(frames, box, cam)
+        if need:
+            left, right = _inside(need, box)
+            if right - left > keep and box[3] < 1:
+                # Cutting off bars above or below makes the crop narrower. Keep them if that makes it fit.
+                taller = (box[0], 0.0, box[2], 1.0)
+                if right - left <= (wider := crop_fraction("FACECAM_SPLIT", box[2] * w, h)):
+                    box, keep = taller, wider
+                    motion = motion_columns(frames, box, cam)
+            if right - left > keep:
+                return whole("what matters is wider than the crop")
+            x, _ = crop_center(keep, motion, (left, right))
+            return Framing("FACECAM_SPLIT", box, x, need, by, "crop placed on what matters")
+        if editor == "full":
+            return whole("the editor asked for the whole screen", "editor")
+        if needs_full_view(frames, box, "FACECAM_SPLIT"):
+            return whole("text or a page at the sides")
+        x, held = crop_center(keep, motion)
+        if held < MIN_MOTION_SHARE:
+            return whole("the action is wider than the crop")
+        return Framing("FACECAM_SPLIT", box, x, None, by, "crop placed on the movement")
+
+    # A camera that fills the screen: keep every main face, and what the note names.
+    keep = crop_fraction("FULLCAM", box[2] * w, box[3] * h) * box[2]
+    half = max(face.spread, face.face[2] if face.face else 0.0) / 2
+    left, right = face.face_cx - half, face.face_cx + half
+    if editor == "full" and not note:
+        return whole("the editor asked for the whole screen", "editor")
+    if need and note.get("camera") != "full":
+        return whole("not sure the camera fills the screen")
+    if note and note.get("alone"):
+        need = None                     # shoulders and hands may leave the frame, his face may not
+    if need:
+        left, right = min(left, need[0]), max(right, need[1])
+    if right - left > keep - 2 * MARGIN:
+        return whole("the people are wider apart than the crop")
+    x = min(max((left + right) / 2, box[0] + keep / 2), box[0] + box[2] - keep / 2)
+    return Framing("FULLCAM", box, (x - box[0]) / box[2], need or (left, right), by, "crop placed on the streamer")

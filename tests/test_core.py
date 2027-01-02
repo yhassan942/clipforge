@@ -3,16 +3,16 @@ rank parsing, slot picking and chat parsing. No network or GPU needed."""
 import numpy as np
 import pytest
 
-from clipforge.chat import parse_twitch_line
-from clipforge.detect import MomentDetector, calibrate_threshold
+from clipforge.capture.chat import parse_twitch_line
+from clipforge.detect.detector import MomentDetector, calibrate_threshold
 from clipforge.pipeline.quality import check_quality
-from clipforge.pipeline.rank import RankContext, heuristic_rank, parse_rank_json
+from clipforge.pipeline.rank import RankContext, parse_rank_json
 from clipforge.pipeline.transcribe import Word
 from clipforge.pipeline.window import refine_window, sentence_starts
 from clipforge.render.captions import apply_glossary, ass_color, ass_time, build_ass, chunk_words
 from clipforge.render.facecam import FaceResult, classify_faces
 from clipforge.render.render import choose_layout, video_filter
-from clipforge.signals import ChatSignal, SignalEngine, fuse, normalize_chat, robust_z
+from clipforge.detect.signals import ChatSignal, SignalEngine, fuse, normalize_chat, robust_z
 from clipforge.watch import LiveStatus
 from clipforge.watch.live import pick_slots
 
@@ -221,24 +221,32 @@ def test_parse_rank_json_rejects_garbage():
         parse_rank_json('{"score": 400, "title": "x"}')
 
 
-def test_heuristic_rank_only_passes_very_strong_signals():
-    strong = heuristic_rank(ctx())                      # hype 7.5
-    assert strong.source == "heuristic" and strong.verdict == "post" and strong.score >= 72
-    assert strong.title.startswith("Kai Cenat") and "#gta6" in strong.hashtags
-    weak = ctx()
-    weak.hype_peak = 3.5
-    assert heuristic_rank(weak).verdict == "skip"
+def test_no_ai_means_no_verdict_even_for_very_strong_signals():
+    """Signal strength alone never passes a moment (it used to score 75 against a minimum of 72)."""
+    import asyncio
+    from types import SimpleNamespace
+    from clipforge.pipeline.rank import NotJudged, rank
+    strong = ctx()
+    strong.hype_peak, strong.strong = 99, True
+    with pytest.raises(NotJudged):
+        asyncio.run(rank(strong, SimpleNamespace(env={}), None))
 
 
 # ---- layout ----
 
 def test_classify_faces():
-    corner = [(0.80 + 0.005 * (i % 3), 0.70, 0.06, 0.10) for i in range(12)]
-    result = classify_faces(corner, 16)
+    # Stage 4: faces come per frame, and a webcam also needs its straight border.
+    rng = np.random.default_rng(1)
+    blocks = np.repeat(np.repeat(rng.integers(0, 256, (16, 11, 18), dtype=np.uint8), 40, axis=1), 40, axis=2)
+    video = np.array([b[7 * i % 40:, 11 * i % 40:][:360, :640] for i, b in enumerate(blocks)])       # nothing stays put
+    webcam = video.copy()
+    webcam[:, 216:, 448:] = rng.integers(60, 70, (16, 144, 192), dtype=np.uint8)
+    corner = [[(0.80 + 0.005 * (i % 3), 0.70, 0.06, 0.10)] for i in range(12)]
+    result = classify_faces(corner + [[]] * 4, webcam)
     assert result.kind == "box" and result.box[0] + result.box[2] <= 1.0
-    big = [(0.40, 0.25, 0.22, 0.38)] * 12
-    assert classify_faces(big, 16).kind == "fullcam"
-    assert classify_faces(corner[:2], 16).kind == "none"
+    big = [[(0.40, 0.25, 0.22, 0.38)]] * 12
+    assert classify_faces(big + [[]] * 4, video).kind == "fullcam"
+    assert classify_faces(corner[:2] + [[]] * 14, webcam).kind == "none"
 
 
 def test_layout_choice_and_filters():
@@ -296,14 +304,14 @@ def test_parse_twitch_line():
 @pytest.mark.parametrize("text", ["LMAOOO", "KEKW", "lacyLUL", "OMEGALUL", "NO WAY", "??????", "bro what",
                                   "HAHAHAHA", "CLIP IT", "nah 😭", "WWWWW"])
 def test_reactions_are_recognized(text):
-    from clipforge.signals import is_reaction
+    from clipforge.detect.signals import is_reaction
     assert is_reaction(normalize_chat(text))
 
 
 @pytest.mark.parametrize("text", ["hello from brazil", "what game is next", "gifted 5 subs LETS GO W",
                                   "lacyRaid lacyRaid", "play fortnite", "good morning everyone"])
 def test_ordinary_chat_and_channel_business_are_not_reactions(text):
-    from clipforge.signals import is_reaction
+    from clipforge.detect.signals import is_reaction
     assert not is_reaction(normalize_chat(text))
 
 
@@ -361,12 +369,13 @@ def test_rank_reply_with_skip_verdict_and_no_packaging_parses():
 
 
 def test_prompt_puts_taste_and_timelines_in_the_user_message():
-    from clipforge.pipeline.rank import system_prompt, user_prompt
+    from clipforge.pipeline.rank import Example, system_prompt, user_prompt
     c = ctx()
     c.snapshot_dur = 57.0
     c.words = [Word("bro", 12.4, 12.6)]
     c.chat_sample = ["[13] LMAO"]
-    c.taste = ["APPROVED: He falls off the roof.", "REJECTED (boring, nothing happens): He reads chat."]
+    c.taste = [Example(True, "fail", "He falls off the roof."),
+               Example(False, "other", "He reads chat.", "boring, nothing happens")]
     text = user_prompt(c, {"default": "funny moments"})
     assert "[12.4] bro" in text and "[13] LMAO" in text and "REJECTED (boring" in text and "57.0s" in text
     system = system_prompt({}, "x")

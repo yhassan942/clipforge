@@ -5,7 +5,7 @@ This guide takes you from a fresh machine to clips arriving for review. Budget a
 1. [Requirements](#1-requirements)
 2. [Install the software](#2-install-the-software) (Windows, Linux, macOS)
 3. [GPU acceleration](#3-gpu-acceleration-nvidia) (NVIDIA, optional)
-4. [API keys](#4-api-keys): [Twitch](#twitch), [Kick](#kick), [Discord](#discord), [DeepSeek](#deepseek), [YouTube upload](#youtube-upload)
+4. [API keys](#4-api-keys): [Twitch](#twitch), [Kick](#kick), [Discord](#discord), [DeepSeek](#deepseek), [YouTube upload](#youtube-upload), [Instagram Reels](#instagram-reels)
 5. [Configure what to watch](#5-configure-what-to-watch)
 6. [First run](#6-first-run)
 7. [Run it in the background](#7-run-it-in-the-background)
@@ -123,6 +123,7 @@ Every key is optional and turns on one feature. `clipforge setup` asks for them 
 | [Discord](#discord) | Reviewing clips from your phone |
 | [DeepSeek](#deepseek) | The AI editor (verdicts, cuts, titles, hooks) |
 | [YouTube upload](#youtube-upload) | Uploading approved clips automatically |
+| [Instagram Reels](#instagram-reels) | Posting approved clips as Reels automatically |
 
 ### Twitch
 
@@ -177,19 +178,32 @@ Without Discord, review clips in the dashboard at http://127.0.0.1:8000.
 1. Create an account at https://platform.deepseek.com, add credit, and create an API key.
 2. Paste it as `DEEPSEEK_API_KEY`.
 
-The editor makes one call per candidate, with frames attached. The default spend limit is $3 a day (`rank.daily_cost_cap_usd`). Past the limit, or with no key, ClipForge falls back to heuristic ranking and template titles. The model name is `rank.model`. If it isn't offered, ClipForge picks the newest available "flash" model.
+The editor makes one short call per candidate and a second, longer one for those that survive, with frames attached. The default spend limit is $3 a day (`rank.daily_cost_cap_usd`). Past the limit, or with no key, nothing is rendered: moments are held for up to 15 minutes, then dropped. The model name is `rank.model`. If it isn't offered, ClipForge picks the newest available "flash" model.
 
 ### YouTube upload
 
-This is optional. Note that **YouTube makes every upload from an unaudited API project private** until Google audits the project. Until then you switch each clip to public in YouTube Studio.
+This is optional. Uploads are **private** as shipped, so you can check the first one in YouTube Studio. After that, set `publish.youtube_privacy: public` in `config/settings.yaml` to publish approved clips directly. Google no longer requires an audit for public uploads.
 
 1. At https://console.cloud.google.com, create a project and enable the **YouTube Data API v3**.
 2. Under **OAuth consent screen**, choose **External** and add your own Google account as a **test user**.
 3. Under **Credentials**, create an **OAuth client ID** of type **Desktop app** and download the JSON.
 4. Save it as `config/youtube_client_secret.json` (git ignores it).
-5. Run `clipforge youtube-connect` and allow access in the browser that opens.
+5. Run `clipforge youtube-connect` and allow access in the browser that opens. It asks to upload, and to read, which is how ClipForge sees whether YouTube accepted a video. Without the read permission uploads still work, but a refused video is not noticed. Clips you approved before this are not sent by themselves: `clipforge upload` lists them, and `clipforge upload --all` sends them.
 
-While the consent screen is in Testing mode, the login expires every 7 days. Publishing the consent screen removes that limit. Uploads count against the API's daily quota.
+While the consent screen is in Testing mode, the login expires every 7 days; `clipforge doctor` warns two days ahead. Publishing the consent screen (**Publish app**) removes that limit; connect again afterwards. A project may upload 100 videos a day.
+
+You only need Google's audit form to go above the default daily quota.
+
+### Instagram Reels
+
+This is optional, and Reels are public as soon as they are posted.
+
+1. In the Instagram app, switch the account to a **professional** account (Creator or Business) and link it to a **Facebook Page** you manage.
+2. At https://developers.facebook.com, create an app and add the Instagram API **with Facebook Login**. Your own account needs only standard access.
+3. Open the **Graph API Explorer**, choose your app, and generate a **user access token** with `instagram_basic`, `instagram_content_publish`, `pages_show_list` and `pages_read_engagement`. Allow only the Page from step 1.
+4. Within the hour, run `clipforge instagram-connect` and paste the app ID, the app secret (**App settings > Basic**) and that token.
+
+The login is saved as `config/instagram.token.json` (git ignores it). The app secret is not kept.
 
 ### Save the keys
 
@@ -247,7 +261,7 @@ clipforge replay https://www.twitch.tv/videos/<vod-id> --streamer "Name" --categ
 clipforge replay path/to/recording.mp4 --streamer "Name"
 ```
 
-`replay` runs the same detector and pipeline over a recording.
+`replay` runs the same detector and pipeline over a recording. Add `--from 1:02:00 --to 1:10:00` to download only that part, or `--popular 5` for only the moments its viewers liked most.
 
 **What to watch while it runs:**
 - **`!status`** in Discord, or the dashboard, shows each stream's hype against its threshold, chat volume, viewer clips, whether live listening is on, and a pipeline line (candidates, no evidence, editor skipped, rendered, dropped, failed, timed out).
@@ -298,6 +312,8 @@ loginctl enable-linger $USER    # keep running after you log out
 | `listening off` | Whisper is on the CPU (see section 3), so live listening turned itself off. |
 | Wrong crop on a screen share | Press **Layout** on the clip. `FACECAM_FIT` shows the whole screen under the facecam. |
 | Captions in the wrong font | Install the font set in `render.caption_font`, or change it. |
+| A post is "unconfirmed" | The upload was sent but the answer got lost. Look at the account, then press **It is up** or **Not there, post again** in the dashboard. |
+| Nothing uploads | Run `clipforge doctor`: it tries each login. |
 | Discord buttons do nothing | `DISCORD_OWNER_USER_ID` must be your user ID, and Message Content Intent must be on. |
 | A Kick or YouTube stream is not detected | These paths are experimental. Run `clipforge watchlist verify` and open an issue with the output. |
 

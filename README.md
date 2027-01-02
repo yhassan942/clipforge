@@ -24,17 +24,19 @@ It works for any streamer and any category: gaming, Just Chatting, IRL, sports w
 - [Testing](#testing)
 - [Limitations and roadmap](#limitations-and-roadmap)
 
-For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For step-by-step setup on Windows, Linux or macOS, see [docs/INSTALL.md](docs/INSTALL.md).
+To find your way around the code, start with [docs/CODE_MAP.md](docs/CODE_MAP.md). For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For step-by-step setup on Windows, Linux or macOS, see [docs/INSTALL.md](docs/INSTALL.md).
 
 ## What it does
 
 - **Watches many streams at once.** It keeps a list of priority streamers and also finds the hottest live streams in categories you choose. It records each one into a rolling 15-minute buffer on disk.
 - **Detects moments in real time.** Chat activity, the streamer's loudness and on-screen motion are each compared with that stream's own recent baseline, then combined into one "hype" score per second.
 - **Requires evidence before clipping.** A spike is only a candidate. A clip goes ahead only when independent signals agree: viewers clipping it themselves, the streamer saying "clip that" or reacting out loud, chat actually laughing, a voice spike, a sharp change on screen.
-- **Edits like a person would.** An LLM editor looks at the transcript, eight still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
-- **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
-- **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Title and Reject buttons. Rejections carry a reason, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants.
-- **Publishes.** Approved clips come back as a ready-to-post bundle (file and caption), and can upload to YouTube automatically.
+- **Edits like a person would.** An LLM editor looks at the transcript, still frames, the two minutes of context before the moment, and the evidence. It decides whether to post, where to cut, which second is the payoff, and writes the title and hook.
+- **Writes the post.** A separate AI call writes the hook, title and a caption in one of five styles, plus hashtags on the clip's topic. Code rejects made-up numbers and names, banned phrases and half sentences, then adds reach tags such as `#fyp` within each platform's limit (5 on TikTok and Instagram, up to 12 on YouTube). All of it can be edited in Discord.
+- **Renders a finished short.** The render adds a facecam-aware vertical layout, cuts dead air, opens on a one-second flash of the payoff when that spoils nothing, punches in on the punchline, burns in karaoke-style captions and normalizes loudness to -14 LUFS. It uses NVENC when there is an NVIDIA GPU.
+- **Keeps a human in the loop.** Every clip goes to Discord with Approve, trim (±3 s), Layout, Edit words and Reject buttons. Rejections carry a reason, which you can explain in your own words, and the last approvals and rejections are fed back to the AI editor as examples of what this channel wants. After every few decisions the AI also writes short rules about your taste. Code keeps only the rules your real choices support, and moves the score of new clips by how often you approved similar ones.
+- **Publishes.** Approved clips go into a saved posting queue for YouTube Shorts and Instagram Reels, with retries and no posting limit of its own (YouTube and Instagram have theirs; posts over it wait). A restart in the middle of an upload neither loses the post nor makes it twice, and a post whose answer got lost is marked "unconfirmed" and is never sent again without you. For TikTok, Facebook and X you get the file and caption to post by hand. YouTube is tested with real private uploads, including one killed twice on the way. Instagram is experimental: tested against a fake platform, not yet with a real account.
+- **Can post without you, carefully.** Auto-post mode is off by default. It takes only clean clips above a separate, higher score. At most 6 a day go out per platform, an hour apart (`publish.auto_per_day`, `publish.auto_gap_minutes`). They stay private until you have approved 27 of the last 30 clips at that score, and go private again if that falls below 8 in 10.
 
 ## How it works
 
@@ -52,14 +54,14 @@ flowchart LR
     end
     subgraph Pipeline["Clip pipeline (worker pool)"]
         T[Transcribe snapshot<br/>word timestamps]
-        A[AI editor<br/>transcript + 8 frames +<br/>context → JSON verdict]
+        A[AI triage, then judge<br/>transcript + frames +<br/>context → JSON ratings]
         P[Edit plan<br/>jump cuts · cold open · zoom]
         F[Framing<br/>content box · layout]
         X[Render<br/>one ffmpeg filter graph<br/>NVENC / x264]
     end
     subgraph Review
         DC[Discord bot / dashboard<br/>approve · trim · re-layout]
-        PB[Publish<br/>bundle / YouTube API]
+        PB[Posting queue<br/>YouTube / Instagram / bundle]
     end
     W --> R
     R --> S --> D --> E
@@ -89,24 +91,26 @@ The first version clipped whenever chat got fast, and the clips were dull. Fast 
 | --- | --- | --- |
 | Viewer clips | Twitch Clips API, polled every 30 s, compared with this stream's normal clip rate | Burst = passes alone |
 | "Clip that" | Live transcript of every segment | Passes alone |
-| Streamer reaction ("no way", laughing, screaming) | Live transcript, phrase list in `config/speech_cues.yaml` | One signal |
+| Streamer reaction ("no way", "oh my god") said on its own, not mid-sentence | Live transcript, phrase list in `config/speech_cues.yaml` | One signal |
 | Voice spike | Loudness z-score near the peak | One signal |
 | Chat reacting, not just fast | Share of laughing or shocked messages, plus chat z-score | One signal |
 | Sharp change on screen | Keyframe motion z-score | One signal |
 
-Two of the single signals must agree. A burst of viewer clips that no candidate explains starts a candidate by itself, which catches moments the detector missed.
+Otherwise two different groups must agree: the streamer (voice and words), the audience (chat and viewer clips) or the screen (motion). A loud "oh my god" is one voice, so it counts once. Voice and chat are averaged over five seconds, so a lone spike counts less. A burst of viewer clips that no candidate explains starts a candidate by itself, which catches moments the detector missed.
 
 ### 4. Sharing one GPU between live listening and clip jobs
 Whisper transcribes every 10-second segment of every stream, so the system can hear the streamer react, and it also transcribes each clip in full. Both use one loaded model. Clip jobs register intent before they wait for the GPU, and the live transcriber yields while any clip job is waiting. When the live transcriber falls behind, it drops old segments per stream rather than building a backlog, because fresh speech is worth more than complete speech. On a CPU-only machine it switches itself off.
 
 ### 5. An AI editor that degrades gracefully
-The editor (DeepSeek, through the OpenAI-compatible SDK) gets a structured prompt: the transcript with timestamps, eight JPEG frames (spread across the footage plus three around the peak), two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. It returns validated JSON: verdict, score, cut points, payoff second, framing, title, hook and hashtags. If the model rejects images, it retries text-only for the rest of the session. If it fails altogether, a heuristic ranker takes over. A daily cost cap is enforced from logged token usage.
+The editor (DeepSeek, through the OpenAI-compatible SDK) works in two calls. A short triage call drops clear misses. Survivors go to a judge, which sees up to nine frames around the payoff, argues for and against the clip, and must back its claim with a quote or a frame that code can check. Each call gets one contact sheet of frames, the transcript with timestamps, two minutes of prior context, the evidence lines, any viewer clip titles, chat, and the channel's recent approvals and rejections. The judge returns validated JSON: verdict, ratings, cut points, payoff second, framing, title, hook and hashtags. Code computes the score from the ratings, applies a minimum to each, and stores a reason for every rejection. If a call fails, it is retried once with the frames. If there is still no verdict, the moment is held and retried until it goes stale; nothing is rendered without one. A daily cost cap is enforced from logged token usage.
 
 ### 6. Editing as a pure function compiled to one ffmpeg graph
-`plan_edit()` takes the cut, the word timings, the quiet intervals (50 ms RMS against the clip's own median) and the payoff second, and returns an ordered list of pieces. It cuts gaps that are both wordless and quiet, so a scream is never cut. It protects the payoff, removes at most 40% of the clip, adds a cold open when the setup is longer than six seconds, and adds a punch-in zoom on the payoff. Because it is pure, it is unit-tested without ffmpeg. The renderer then compiles the plan into a single `filter_complex`: layout once per input, `split`/`trim` per piece, 10 ms audio fades at every cut, `concat`, subtitles, then `loudnorm`. The cold open reads its own copy of the input, so `split` never has to buffer out-of-order frames. Caption timings are remapped onto the edited timeline.
+`plan_edit()` takes the cut, the word timings, the quiet intervals (50 ms RMS against the clip's own median) and the payoff second, and returns an ordered list of pieces. It cuts gaps that are both wordless and quiet, so a scream is never cut. It protects the payoff, removes at most 40% of the clip, adds a cold open when the setup is longer than six seconds and the payoff is visual and spoils nothing, and adds a punch-in zoom on the payoff. `add_beats()` then changes the zoom a little, between words, wherever nothing has changed for five seconds. Because it is pure, it is unit-tested without ffmpeg. The renderer then compiles the plan into a single `filter_complex`: layout once per input, `split`/`trim` per piece, 10 ms audio fades at every cut, `concat`, subtitles, then `loudnorm`. The cold open reads its own copy of the input, so `split` never has to buffer out-of-order frames. Caption timings are remapped onto the edited timeline.
 
 ### 7. Vertical framing that never hides the content
-Facecams are located with OpenCV, and there are four layouts: facecam over gameplay, facecam over the full screen, full frame over a blur, and a face-centred crop. Before laying out, `content_box()` finds flat bars around the picture (black or any solid colour, such as a 4:3 game or a screen-share window) and crops them away. A screen share that a centre crop would cut off is detected, either by the AI editor from the frames or by a still-and-text-heavy heuristic, and gets the whole-screen layout. The facecam is always cut from the full frame, so a cam sitting in a black bar is never lost.
+Faces come from YuNet, a 230 KB model that ships with the project and runs on the CPU. The webcam's real border is found from the straight edges around the face that stay put while everything else moves; when that is not clear, the whole screen shows. There are four layouts: facecam over gameplay, facecam over the full screen, full frame over a blur, and a face-centred crop. Before laying out, `content_box()` finds flat bars around the picture (black or any solid colour, such as a 4:3 game or a screen-share window) and crops them away. One small AI call, separate from the judge, says what must stay visible. The crop is placed on it, or on the movement when there is no answer, and a clip where it does not fit gets the whole-screen layout. The facecam is always cut from the full frame, so a cam sitting in a black bar is never lost.
+
+Every finished clip is then checked: text inside the safe area and off the faces, the streamer's face in the frame, nothing important cropped off, no frozen picture, no missing sound. A crop that fails is rendered again as the whole screen. What is still wrong is shown on the clip in Discord and stops it from posting by itself. `clipforge framing` runs the same path on ten saved moments and makes a contact sheet.
 
 ### 8. Built to run unattended for hours
 - **Cheap motion detection.** Motion is computed from keyframes only (`-skip_frame nokey`), about 50× cheaper than a full 1080p60 decode, which had been pegging the CPU.
@@ -150,24 +154,31 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | Twitch app | Twitch streamers, discovery, viewer-clip evidence | Twitch is skipped |
 | Kick app | Kick streamers | Kick is skipped |
 | Discord bot | Phone approvals and commands | Review in the local dashboard |
-| DeepSeek | AI editor, titles, hooks | Heuristic ranking and template titles |
+| DeepSeek | AI editor, titles, hooks | None: moments are held and expire unrendered |
 | YouTube OAuth | Automatic Shorts upload | Post from the ready-made bundle |
+| Instagram (Meta app) | Automatic Reels | Post from the ready-made bundle |
 
 ## Usage
 
 | Command | What it does |
 | --- | --- |
 | `clipforge setup` | Saves API keys to `.env` (and installs ffmpeg with winget on Windows) |
-| `clipforge doctor` | Checks dependencies, GPU encode/decode, keys and disk space |
+| `clipforge doctor` | Checks dependencies, GPU, disk space, whether each account really works, and which posts wait for you |
 | `clipforge start` | Watches, detects, clips and posts for review until Ctrl+C |
 | `clipforge watchlist verify` | Checks every handle in the watchlist against the live platforms |
 | `clipforge replay <file or VOD URL> --streamer NAME --category CATEGORY` | Runs the same pipeline over a recording, for testing and tuning |
+| `clipforge replay <VOD URL> --from 1:02:00 --to 1:10:00` | The same, downloading only that part |
+| `clipforge replay <VOD URL> --popular 5` | Only the moments viewers replayed (YouTube) or clipped (Twitch) most. The AI editor still judges each one |
+| `clipforge stats` | How often you approve clips, by score, kind, signals and streamer, with how sure each number is |
+| `clipforge label`, `clipforge eval` | Label moments, then measure precision, recall and cost. `eval --split mine` replays the clips you decided |
 | `clipforge longcut NAME` | Joins a streamer's best clips of the last 24 hours into one 61–90 s video |
 | `clipforge youtube-connect` | One-time OAuth login for automatic YouTube upload |
+| `clipforge upload` | Lists clips you approved before the account was connected; `clipforge upload 35` or `--all` sends them |
+| `clipforge instagram-connect` | Connects an Instagram professional account for automatic Reels |
 
-**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Title and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`.
+**In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Edit words (title, hook, caption, hashtags) and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post, `!posts confirm <number>` or `!posts repost <number>` for one that may be online), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
 
-**Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It binds to localhost only.
+**Dashboard:** `http://127.0.0.1:8000` shows live sessions, hype, the pipeline counters and recent clips with approve and reject. It also shows the posting queue, with the switch between "Ask me" and "Auto-post" and a button that pauses all posting. Posts that need you come first. A quality section shows the numbers of `clipforge stats`. It binds to localhost only.
 
 ## Configuration
 
@@ -175,7 +186,7 @@ Everything is in `config/`, and every option is commented.
 
 | File | Controls |
 | --- | --- |
-| `settings.yaml` | Buffer size, detection, evidence rules, clip length, edits, render quality, AI editor (model, minimum score, cost cap), storage limits |
+| `settings.yaml` | Buffer size, detection, evidence rules, clip length, edits, render quality, AI editor (model, minimum score, cost cap), storage limits, posting (privacy, retries, auto-post score) |
 | `watchlist.yaml` | Priority streamers, their channels on each platform, and categories to clip them in |
 | `discovery.yaml` | Categories to search for popular live streams, minimum viewers, slots |
 | `speech_cues.yaml` | Phrases that count as the streamer reacting, or asking for a clip |
@@ -184,7 +195,7 @@ Everything is in `config/`, and every option is commented.
 | `glossary.yaml` | Fixes for names the transcriber gets wrong |
 
 Common tuning:
-- **Clip volume** is controlled by `rank.min_score_to_render` (default 72). There is no hourly cap: the editor's score decides.
+- **Clip volume** is controlled by `rank.min_score_to_render` (default 50). There is no hourly cap: the editor's score decides.
 - **Evidence strictness** is `signals.min_signals` (default 2).
 - **Edits:** each of `edit.jump_cuts`, `edit.cold_open` and `edit.zoom_on_payoff` can be turned off.
 
@@ -206,37 +217,29 @@ Recording is a stream copy, so the CPU cost per stream is low. Bandwidth is roug
 
 ```
 clipforge/
-├── cli.py               Typer CLI: setup, doctor, start, replay, longcut, watchlist verify
-├── supervisor.py        Top-level orchestration: sessions, priority job queue, worker pool, stats
-├── session.py           One live stream: recorder + chat + signals + detector + evidence gate
-├── capture.py           streamlink → ffmpeg ring buffer on a wall clock; stall detection
-├── chat.py              Twitch IRC, Kick websocket, YouTube chat readers
-├── signals.py           Chat filtering, robust z-scores, hype fusion
-├── detect.py            Moment state machine and threshold calibration
-├── live_transcript.py   Rolling transcript, speech cues, low-priority GPU transcriber
-├── watch/               Platform API clients, watchlist and discovery scheduling
-├── pipeline/
-│   ├── process.py       Moment → finished clip, end to end
-│   ├── transcribe.py    faster-whisper with GPU priority and CPU fallback
-│   ├── rank.py          Multimodal AI editor, JSON validation, heuristic fallback
-│   ├── window.py        Word-aligned cut selection
-│   └── quality.py       Frozen/black screen and silence checks
-├── render/
-│   ├── edit.py          Pure edit planner: jump cuts, cold open, zoom; caption remapping
-│   ├── framing.py       Content-box (bar) detection and screen-share detection
-│   ├── facecam.py       Facecam location (OpenCV)
-│   ├── captions.py      ASS karaoke captions, hook and context cards
-│   └── render.py        Layouts and the single-graph ffmpeg renderer
-├── approve.py           Discord bot: review buttons, trims, re-layout, commands
-├── dashboard.py         FastAPI local dashboard
-├── db.py                SQLite (WAL) storage with migrations
-├── longcut.py           Multi-clip compilations
-├── publish.py           Posting bundles
-└── youtube.py           YouTube Data API upload
-config/                  All settings, documented in place
-tests/                   pytest suite, including real ffmpeg renders on synthetic video
-docs/                    Install guide and architecture notes
+├── cli.py            Every `clipforge ...` command
+├── supervisor.py     The running app: sessions, job queue, workers, Discord commands
+├── config.py         Reads config/ and .env
+├── db.py             SQLite storage
+├── health.py         Do the accounts work?
+├── watch/            Who is live (Twitch, Kick, YouTube)
+├── capture/          Record video, read chat, listen to speech
+├── detect/           Notice that something happened: signals, peaks, evidence
+├── pipeline/         From a moment to a finished clip: words, AI judge, title, taste
+├── render/           The vertical video: layout, cuts, captions, final check
+├── review/           Discord bot and dashboard
+├── posting/          Posting queue, YouTube, Instagram, files for posting by hand
+├── old_videos/       Clips from VODs and files
+├── measure/          Labels, tests on real moments, statistics
+├── prompts/          What the AI is told
+├── models/           The face finder
+└── util/             ffmpeg, logging, retries
+config/               All settings, documented in place
+tests/                pytest suite, including real ffmpeg renders on synthetic video
+docs/                 Code map, install guide, architecture notes
 ```
+
+**[docs/CODE_MAP.md](docs/CODE_MAP.md)** explains every folder and says where to look when something breaks.
 
 ## Testing
 
@@ -245,13 +248,15 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite has about 100 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that refuses images, to test the fallback. Render-heavy tests skip themselves when ffmpeg is not installed.
+The suite has 624 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
 
 ## Limitations and roadmap
 
 - Kick and YouTube live paths are experimental (see the platform table).
-- Posting to TikTok, Instagram and X is manual from the bundle. Only YouTube uploads automatically, and YouTube keeps uploads from unaudited API projects private.
+- Posting to TikTok, Facebook and X is manual from the bundle. YouTube uploads use `publish.youtube_privacy` (private as shipped). Instagram has no private option, so auto-posts skip it until the 27 of 30 is reached.
 - Transcription and captions are English-first. Whisper supports other languages through `transcribe.language`.
+- The AI's score does not predict the owner's taste yet: 57% where a coin gives 50%, on 21 decisions. Auto-post is therefore off.
+- When two people sit far apart, the whole screen shows. Cropping to the speaker was tried on real footage and was not reliable (docs/history/AUDIT.md).
 - Planned: per-streamer taste profiles, A/B titles from posting analytics, and multi-GPU job routing.
 
 Clips are made from other creators' streams. Follow each platform's terms and the creators' wishes when you post.
@@ -261,3 +266,5 @@ Clips are made from other creators' streams. Follow each platform's terms and th
 MIT. See [LICENSE](LICENSE).
 
 Built by [Youssef Hassan](https://github.com/yhassan942).
+
+The face model in `clipforge/models` is YuNet from the OpenCV model zoo, MIT licensed; its license is next to it.

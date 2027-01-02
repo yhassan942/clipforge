@@ -16,10 +16,12 @@ _configured = False
 
 
 def setup_logging(log_dir: Path | None = None, level: int = logging.INFO) -> None:
+    """Send the log to the screen and to data/logs. Written from its own thread, so a slow screen
+    cannot stop the app."""
     global _configured
     if _configured:
         return
-    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)-18s %(message)s", "%H:%M:%S")
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)-24s %(message)s", "%H:%M:%S")
     root = logging.getLogger()
     root.setLevel(level)
     console = logging.StreamHandler()
@@ -49,6 +51,8 @@ def setup_logging(log_dir: Path | None = None, level: int = logging.INFO) -> Non
 
 
 def get_logger(name: str) -> logging.Logger:
+    """The logger for one file. Its name is that file's place, so a log line tagged
+    "posting.queue" comes from clipforge/posting/queue.py."""
     return logging.getLogger(name)
 
 

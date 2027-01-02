@@ -13,11 +13,11 @@ detection:
   weights: {chat: 0.5, audio: 0.3, motion: 0.2}
   default_threshold: 3.0
   settle_seconds: 6
-  cooldown_seconds: 90
-  min_session_age_s: 120
-  max_triggers_per_hour: 6       # used by auto-calibration
+  cooldown_seconds: 15           # short on purpose: a long one let a weaker peak hide the real moment
+  min_session_age_s: 60
+  max_triggers_per_hour: 60      # used by auto-calibration
   min_reaction_share: 0.25       # a chat-only spike needs this share of laughing/shocked messages
-  min_gap_seconds: 60            # never clip the same stream twice within this window
+  min_gap_seconds: 15            # moments closer than this are the same candidate
 
 clip:
   pre_roll_s: 45                 # footage before the peak given to the editor to find the setup
@@ -31,23 +31,33 @@ signals:                         # what counts as evidence. Chat speed alone nev
   viewer_clip_poll_s: 30
   viewer_clip_consensus: 2       # 2+ viewer clips close together = strong evidence on its own
   evidence_wait_s: 25            # wait after a peak so reactions and viewer clips can land
-  min_signals: 2                 # otherwise this many independent signals must agree
+  min_signals: 2                 # otherwise this many groups must agree: streamer (voice, words), audience (chat, viewer clips), screen
+  early_viewer_clips: 3          # in a stream's first minutes there is no usual rate: a burst needs 3 viewer clips...
+  viewers_per_clip: 10000        # ...or one per this many viewers, if that is more
+  sustain_s: 5                   # voice and chat are averaged over this many seconds, so a lone spike counts less
+  reaction_window_s: 10          # look for reactions this long before and after the peak
   live_transcript: true          # hear the streamer react ("clip that", "no way", laughing)
-  voice_z: 2.5
+  # How far above this stream's normal a signal must be. Each one can open a candidate alone.
+  # Generous on purpose: this step only removes obvious junk (tuned with `clipforge eval --gate-only`).
+  voice_z: 0.7
   chat_z: 2.0
-  motion_z: 4.0
+  motion_z: 1.0
 
 edit:
   jump_cuts: true                # cut dead air
-  cold_open: true                # flash the payoff in the first second
+  cold_open: true                # flash the payoff in the first second, only when it is visual and spoils nothing
   zoom_on_payoff: true
   min_pause_s: 0.6
   max_removed_share: 0.4
+  cut_fillers: true              # cut "um", "uh" and restarts ("I'm not I'm not"), only where the sound dips
+  max_still_s: 5                 # change the zoom a little when nothing else has changed for this long (0 = never)
 
 pipeline:
   max_job_age_minutes: 15        # stale moments are skipped and reported, never silently
   job_timeout_s: 300
   thread_pool: 48
+  hold_retry_s: 60               # a moment the AI could not judge is retried this often until it is stale
+  resume_minutes: 240            # moments that were waiting when the app stopped are still done if this fresh (0 = never)
 
 transcribe:
   model_gpu: large-v3-turbo
@@ -59,12 +69,20 @@ transcribe:
 rank:
   provider: deepseek
   model: deepseek-flash          # checked against GET /models at startup
-  temperature: 0.7
+  temperature: 0                 # the same moment gets the same verdict
   max_tokens: 1400
-  min_score_to_render: 72        # the AI editor's score needed to make a clip (raise to be pickier)
+  triage_max_tokens: 350         # the first, short call that drops most moments
+  contact_sheet: true            # one 3x3 picture instead of separate frames: same quality, about 25% fewer tokens
+  judge_thinks: false            # true: better picks, about 4x the cost per moment and slower
+  min_score_to_render: 50        # computed from the ratings: 45% payoff, 30% hook, 25% standalone (raise to be pickier)
+  min_payoff: 5                  # each rating (0 to 10) also has its own minimum,
+  min_hook: 4                    # so a strong hook cannot rescue a weak payoff
+  min_standalone: 4
+  min_stands_alone: 7            # funny and drama clips: five checks of 0 to 2 points each
   timeout_s: 20
   daily_cost_cap_usd: 3.00
-  send_frames: true              # the editor sees 8 stills, not just the transcript
+  skip_kinds: []                 # e.g. [other]: never clip moments that are not funny, rage, drama or skill. Not proven yet
+  send_frames: true              # the editor sees 8 stills (the judge 9, around the payoff), not just the transcript
 
 render:
   width: 1080
@@ -78,6 +96,7 @@ render:
   caption_font: "Arial Black"    # any installed font; ships with Windows (Linux/macOS: see docs/INSTALL.md)
   caption_highlight: "#FFE600"
   censor: none
+  min_word_prob: 0.15            # leave words out of the captions when the transcriber was only guessing (0 = show all)
 
 workers: {}                      # set by the profile; override here, e.g.
 #  max_concurrent_channels: 6    # streams recorded at once
@@ -85,12 +104,26 @@ workers: {}                      # set by the profile; override here, e.g.
 storage:
   data_dir: data
   max_total_gb: 100              # ClipForge's own data; oldest clips are deleted past this
+  keep_decided: true             # keep a small copy (about 10 MB) of the footage of clips you judged, to test changes on
   min_free_gb_alert: 20          # warn when the disk gets this full
 
 approval:
-  expire_minutes: 45
+  expire_minutes: 720            # how long the Discord buttons stay open (12 hours)
 
 publish:
   youtube_auto: true             # upload approved clips once `clipforge youtube-connect` is done
-  youtube_privacy: public        # unaudited API projects are forced to private by YouTube
+  youtube_privacy: private       # for clips you approve; private until the first real upload is checked, then public
+  instagram_auto: true           # post approved clips once `clipforge instagram-connect` is done
+  reach_tags:                    # added to each clip's own hashtags; TikTok and Instagram allow 5 in all
+    tiktok: ["#fyp", "#viral"]
+    instagram: ["#explorepage", "#viral"]
+    youtube: ["#shorts", "#fyp", "#viral", "#foryou", "#trending", "#streamer"]
+  max_tries: 4                   # failed tries before a post is handed back to you
+  # Auto-post mode is off until you switch it on in the dashboard or with `!autopost on`.
+  auto_min_score: 85             # only clips at or above this score post without you
+  auto_needed: 27                # auto-posts stay private until you approved this many
+  auto_window: 30                # of the last this many clips at that score
+  auto_floor: 0.8                # below this share they go private again
+  auto_per_day: {youtube: 6, instagram: 6}   # most posts without you in 24 hours, per platform (0 = no limit)
+  auto_gap_minutes: 60           # and this long between them. Clips you approve are never held back
   dashboard_port: 8000

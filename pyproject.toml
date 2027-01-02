@@ -20,13 +20,14 @@ dependencies = [
     "openai>=1.40",
     "discord.py>=2.4",
     "numpy>=1.26",
+    "pillow>=10",
     "opencv-python-headless>=4.9,<5",
     "python-dotenv>=1.0",
     "streamlink>=6.8",
     "yt-dlp>=2024.8.6",
     "fastapi>=0.110",
     "uvicorn>=0.29",
-    "google-api-python-client>=2.120",
+    "google-auth>=2.29",
     "google-auth-oauthlib>=1.2",
 ]
 
@@ -49,7 +50,7 @@ clipforge = "clipforge.cli:app"
 include = ["clipforge*"]
 
 [tool.setuptools.package-data]
-clipforge = ["templates/*"]
+clipforge = ["prompts/*", "models/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
