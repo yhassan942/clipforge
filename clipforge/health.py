@@ -11,10 +11,10 @@ from typing import Callable
 
 import httpx
 
-from . import instagram, youtube
+from .posting import instagram, youtube
 from .config import Config
 from .db import Database
-from .publish import PostError
+from .posting.bundle import PostError
 
 Line = tuple[bool, str, str]            # fine or not, what was checked, how to fix it
 TESTING_DAYS = 7        # a login lasts this long while the Google app is in Testing

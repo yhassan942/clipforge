@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..config import Config
 from ..db import Database
-from ..names import fix_names, known_names
+from .names import fix_names, known_names
 from ..render.compose import compose
 from ..render.edit import pieces_from_json, plan_edit, wasted_words
 from ..util import ffmpeg as ff

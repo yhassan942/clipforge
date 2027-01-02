@@ -7,12 +7,12 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from clipforge import dashboard
+from clipforge.review import dashboard
 from clipforge.pipeline import rank as rank_mod
 from clipforge.pipeline import process, taste
 from clipforge.pipeline.transcribe import Transcript
-from test_rework import make_ctx, make_source, sup  # noqa: F401
-from test_stage0 import api  # noqa: F401
+from test_evidence_and_edit import make_ctx, make_source, sup  # noqa: F401
+from test_held_moments_and_text_fit import api  # noqa: F401
 
 RULES = {"wants": [{"rule": "A comeback to chat.", "clips": ["C1", "C2", "G9"], "exceptions": []}],
          "avoids": [{"rule": "A menu changes.", "clips": ["C3", "C4"], "exceptions": ["C1"]}],
@@ -134,7 +134,7 @@ def test_taste_drops_a_clip_but_never_one_you_asked_for_or_an_eval(sup, tmp_path
 
 
 def test_a_bad_cut_or_layout_does_not_count_against_the_moment(sup, api):
-    from clipforge.approve import REJECT_REASONS
+    from clipforge.review.discord_bot import REJECT_REASONS
     assert set(taste.EDIT_REASONS) < set(REJECT_REASONS)           # renaming one must not break this
     four(sup)
     for why in taste.EDIT_REASONS:

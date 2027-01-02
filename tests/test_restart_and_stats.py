@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from test_posting import add_clip, sup  # noqa: F401 (fixture)
 
-from clipforge import evaluate, stats, testset
+from clipforge.measure import evaluate, stats, testset
 from clipforge.pipeline import process, taste
 from clipforge.pipeline.process import MomentJob
 from clipforge.pipeline.rank import RankResult

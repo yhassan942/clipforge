@@ -15,9 +15,9 @@ import httpx
 import pytest
 
 from clipforge import config as config_module
-from clipforge import instagram, posting, youtube
+from clipforge.posting import instagram, queue as posting, youtube
 from clipforge.db import Database
-from clipforge.publish import PostError
+from clipforge.posting.bundle import PostError
 
 MB = 1024 * 1024
 
@@ -510,7 +510,7 @@ def test_approvals_expire_after_12_hours_but_auto_posts_stay_open(sup):
 
 
 def test_discord_buttons_work_after_a_restart(sup, yt):
-    from clipforge.approve import ApprovalBot
+    from clipforge.review.discord_bot import ApprovalBot
     clip = add_clip(sup, discord_message_id="555")
     auto = add_clip(sup, discord_message_id="556", auto_post=1)
     add_clip(sup, discord_message_id="557", approval_status="approved")
@@ -563,7 +563,7 @@ def test_news_waits_for_discord(sup, yt, monkeypatch):
 
 def test_dashboard_switches_and_refuses_other_websites(sup, yt):
     from fastapi.testclient import TestClient
-    from clipforge.dashboard import create_app
+    from clipforge.review.dashboard import create_app
     clip = add_clip(sup)
     with TestClient(create_app(sup)) as web:
         evil = {"Origin": "https://evil.test"}
@@ -632,7 +632,7 @@ def test_a_written_reason_is_learned_from_at_once(sup, monkeypatch):
 
 
 def test_rejecting_in_discord_offers_a_text_box(sup):
-    from clipforge.approve import ApprovalBot, ClipView, NoteModal, NoteView, RejectView
+    from clipforge.review.discord_bot import ApprovalBot, ClipView, NoteModal, NoteView, RejectView
     clip = add_clip(sup)
     shown = []
 
@@ -661,7 +661,7 @@ def test_rejecting_in_discord_offers_a_text_box(sup):
 
 
 def test_the_words_can_be_edited_in_discord(sup):
-    from clipforge.approve import ApprovalBot, ClipView, TitleModal, clip_embed
+    from clipforge.review.discord_bot import ApprovalBot, ClipView, TitleModal, clip_embed
     clip = add_clip(sup, caption="old", hook_text="Hook", clip_type="funny",
                     tiktok_caption="old tt", quality_flags_json=["static", "words: hook needs 3 to 7 words"])
     shown = []

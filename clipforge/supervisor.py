@@ -13,17 +13,17 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .approve import ApprovalBot, run_bot
+from .review.discord_bot import ApprovalBot, run_bot
 from .config import ROOT, Config
 from .db import Database
-from .longcut import build_longcut
+from .render.longcut import build_longcut
 from .pipeline.process import MomentJob, finish_rerender, process_moment, remember_clips
 from .pipeline.rank import NotJudged
 from .pipeline.taste import learn
-from .posting import NAMES, UPLOADERS, Posting
-from .publish import make_bundle
-from .session import ChannelSession
-from .testset import keep_decided
+from .posting.queue import NAMES, UPLOADERS, Posting
+from .posting.bundle import make_bundle
+from .capture.session import ChannelSession
+from .measure.testset import keep_decided
 from .util.log import get_logger
 from .watch.live import LiveWatcher, pick_slots
 
@@ -348,7 +348,7 @@ class Supervisor:
             "SELECT snapshot_path FROM clips WHERE approval_status = 'pending' AND snapshot_path IS NOT NULL")}
 
     async def _dashboard(self) -> None:
-        from .dashboard import serve
+        from .review.dashboard import serve
 
         port = self.cfg.settings.publish.dashboard_port
         log.info("dashboard at http://127.0.0.1:%d", port)

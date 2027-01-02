@@ -9,7 +9,8 @@ import pytest
 from test_posting import sup  # noqa: F401 (fixture)
 from typer.testing import CliRunner
 
-from clipforge import cli, popular
+from clipforge import cli
+from clipforge.old_videos import popular
 
 
 @pytest.mark.parametrize("text, want", [("1:02:30", 3750), ("62:30", 3750), ("3750", 3750), ("0:05.5", 5.5)])

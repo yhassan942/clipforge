@@ -161,7 +161,7 @@ class RankContext:
 def _template(name: str) -> str:
     # The same bytes on every call, so DeepSeek's cache can hit; everything
     # that changes goes in the user message.
-    return resources.files("clipforge").joinpath(f"templates/{name}").read_text(encoding="utf-8")
+    return resources.files("clipforge").joinpath(f"prompts/{name}").read_text(encoding="utf-8")
 
 
 def system_prompt(category_hints: dict[str, str], category: str) -> str:

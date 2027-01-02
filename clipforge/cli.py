@@ -165,9 +165,9 @@ def replay(
     """Clip a recorded video with the same pipeline as live mode."""
     cfg = get_config()
     setup_logging(cfg.path("logs"))
-    from . import popular as liked
+    from .old_videos import popular as liked
     from .db import Database
-    from .replay import replay_file
+    from .old_videos.replay import replay_file
 
     remote = source.startswith(("http://", "https://"))
     if (start or end or popular) and not remote:
@@ -217,7 +217,7 @@ def label(port: int = typer.Option(8001, help="Local port for the page.")) -> No
     from fastapi import FastAPI
 
     from .db import Database
-    from .label import label_router
+    from .measure.label import label_router
 
     cfg = get_config()
     page = FastAPI(docs_url=None, redoc_url=None)
@@ -236,8 +236,8 @@ def eval_command(
 ) -> None:
     """Measure precision and recall against your labels. Repeat runs are free."""
     from .db import Database
-    from .evaluate import report, report_mine, run_eval, run_mine
-    from .testset import keep_decided
+    from .measure.evaluate import report, report_mine, run_eval, run_mine
+    from .measure.testset import keep_decided
 
     if split not in ("tune", "holdout", "mine"):
         raise typer.BadParameter("use tune, mine or holdout")
@@ -256,7 +256,7 @@ def eval_command(
 def stats(days: float = typer.Option(14, help="How far back to count what happened to moments.")) -> None:
     """Show how many clips you approve, by score, kind and signals, and where moments get lost."""
     from .db import Database
-    from .stats import quality, report
+    from .measure.stats import quality, report
 
     typer.echo(report(quality(Database(get_config().path("clipforge.db")), days)))
 
@@ -265,7 +265,7 @@ def stats(days: float = typer.Option(14, help="How far back to count what happen
 def framing_command(only: list[str] = typer.Argument(None, help="Names of single moments; all when left out.")) -> None:
     """Render the 10 framing test moments, check them and make a contact sheet. Repeat runs are free."""
     from .db import Database
-    from .framing_set import run
+    from .measure.framing_set import run
 
     cfg = get_config()
     setup_logging(cfg.path("logs"))
@@ -282,7 +282,7 @@ def framing_command(only: list[str] = typer.Argument(None, help="Names of single
 def samples_command(only: list[str] = typer.Argument(None, help="Names of single moments; all when left out.")) -> None:
     """Make the sample clips with their posts, for the owner to judge. Repeat runs are free."""
     from .db import Database
-    from .framing_set import run
+    from .measure.framing_set import run
 
     cfg = get_config()
     setup_logging(cfg.path("logs"))
@@ -294,7 +294,7 @@ def samples_command(only: list[str] = typer.Argument(None, help="Names of single
 @app.command("youtube-connect")
 def youtube_connect() -> None:
     """Log in to YouTube once so approved clips upload automatically."""
-    from . import youtube
+    from .posting import youtube
 
     try:
         youtube.connect()
@@ -307,8 +307,8 @@ def youtube_connect() -> None:
 @app.command("instagram-connect")
 def instagram_connect() -> None:
     """Connect your Instagram professional account so approved clips post as Reels."""
-    from . import instagram
-    from .publish import PostError
+    from .posting import instagram
+    from .posting.bundle import PostError
 
     typer.echo("docs/INSTALL.md (Instagram Reels) says where to find these three. Nothing you type is shown.")
     app_id = typer.prompt("Meta app ID", hide_input=True)
@@ -328,7 +328,7 @@ def longcut(streamer: str = typer.Argument(..., help="Streamer name, as in the w
     cfg = get_config()
     setup_logging(cfg.path("logs"))
     from .db import Database
-    from .longcut import build_longcut
+    from .render.longcut import build_longcut
 
     clip = build_longcut(streamer, cfg, Database(cfg.path("clipforge.db")))
     typer.echo(f"Made: {clip['title']}\n  {clip['file_path']}" if clip

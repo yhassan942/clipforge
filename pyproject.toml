@@ -50,7 +50,7 @@ clipforge = "clipforge.cli:app"
 include = ["clipforge*"]
 
 [tool.setuptools.package-data]
-clipforge = ["templates/*", "models/*"]
+clipforge = ["prompts/*", "models/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

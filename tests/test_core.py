@@ -3,8 +3,8 @@ rank parsing, slot picking and chat parsing. No network or GPU needed."""
 import numpy as np
 import pytest
 
-from clipforge.chat import parse_twitch_line
-from clipforge.detect import MomentDetector, calibrate_threshold
+from clipforge.capture.chat import parse_twitch_line
+from clipforge.detect.detector import MomentDetector, calibrate_threshold
 from clipforge.pipeline.quality import check_quality
 from clipforge.pipeline.rank import RankContext, parse_rank_json
 from clipforge.pipeline.transcribe import Word
@@ -12,7 +12,7 @@ from clipforge.pipeline.window import refine_window, sentence_starts
 from clipforge.render.captions import apply_glossary, ass_color, ass_time, build_ass, chunk_words
 from clipforge.render.facecam import FaceResult, classify_faces
 from clipforge.render.render import choose_layout, video_filter
-from clipforge.signals import ChatSignal, SignalEngine, fuse, normalize_chat, robust_z
+from clipforge.detect.signals import ChatSignal, SignalEngine, fuse, normalize_chat, robust_z
 from clipforge.watch import LiveStatus
 from clipforge.watch.live import pick_slots
 
@@ -304,14 +304,14 @@ def test_parse_twitch_line():
 @pytest.mark.parametrize("text", ["LMAOOO", "KEKW", "lacyLUL", "OMEGALUL", "NO WAY", "??????", "bro what",
                                   "HAHAHAHA", "CLIP IT", "nah 😭", "WWWWW"])
 def test_reactions_are_recognized(text):
-    from clipforge.signals import is_reaction
+    from clipforge.detect.signals import is_reaction
     assert is_reaction(normalize_chat(text))
 
 
 @pytest.mark.parametrize("text", ["hello from brazil", "what game is next", "gifted 5 subs LETS GO W",
                                   "lacyRaid lacyRaid", "play fortnite", "good morning everyone"])
 def test_ordinary_chat_and_channel_business_are_not_reactions(text):
-    from clipforge.signals import is_reaction
+    from clipforge.detect.signals import is_reaction
     assert not is_reaction(normalize_chat(text))
 
 

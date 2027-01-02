@@ -11,7 +11,7 @@ import httpx
 import pytest
 from test_posting import add_clip, due, ig, news, post, sup, yt  # noqa: F401 (fixtures)
 
-from clipforge import youtube
+from clipforge.posting import youtube
 from clipforge.db import Database
 
 
@@ -226,7 +226,7 @@ def test_an_old_database_gets_the_wider_rule(tmp_path):
 def test_the_dashboard_can_settle_a_post(sup, yt):
     from fastapi.testclient import TestClient
 
-    from clipforge.dashboard import create_app
+    from clipforge.review.dashboard import create_app
 
     n, web = lost(sup, yt), TestClient(create_app(sup))
     assert web.post(f"/api/posts/{n}/settle?online=true").status_code == 200 and post(sup)["status"] == "posted"

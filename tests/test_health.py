@@ -9,9 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 from test_posting import add_clip, sup  # noqa: F401 (fixture)
 
-from clipforge import health, instagram, youtube
-from clipforge.dashboard import create_app
-from clipforge.publish import PostError
+from clipforge import health
+from clipforge.posting import instagram, youtube
+from clipforge.review.dashboard import create_app
+from clipforge.posting.bundle import PostError
 
 
 @pytest.fixture

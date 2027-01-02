@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from ..config import SHORT_NAMES, SHORT_TAGS, Config
 from ..db import Database
-from ..names import known_names, sound
+from .names import known_names, sound
 from ..util.log import get_logger
 from . import rank as ai
 
