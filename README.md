@@ -24,7 +24,7 @@ It works for any streamer and any category: gaming, Just Chatting, IRL, sports w
 - [Testing](#testing)
 - [Limitations and roadmap](#limitations-and-roadmap)
 
-For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For step-by-step setup on Windows, Linux or macOS, see [docs/INSTALL.md](docs/INSTALL.md).
+To find your way around the code, start with [docs/CODE_MAP.md](docs/CODE_MAP.md). For a deeper look at the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For step-by-step setup on Windows, Linux or macOS, see [docs/INSTALL.md](docs/INSTALL.md).
 
 ## What it does
 
@@ -173,6 +173,7 @@ Only Python, ffmpeg and streamlink are required. Each API key turns on one featu
 | `clipforge label`, `clipforge eval` | Label moments, then measure precision, recall and cost. `eval --split mine` replays the clips you decided |
 | `clipforge longcut NAME` | Joins a streamer's best clips of the last 24 hours into one 61–90 s video |
 | `clipforge youtube-connect` | One-time OAuth login for automatic YouTube upload |
+| `clipforge upload` | Lists clips you approved before the account was connected; `clipforge upload 35` or `--all` sends them |
 | `clipforge instagram-connect` | Connects an Instagram professional account for automatic Reels |
 
 **In Discord:** each clip arrives with the reason it was picked, the AI editor's summary, a 720p preview and buttons for Approve, Start ±3 s, End ±3 s, Layout, Edit words (title, hook, caption, hashtags) and Reject. Channel commands: `!status`, `!clip <streamer>` (clip the last minute now), `!top`, `!longcut <streamer>`, `!pause [streamer]`, `!resume [streamer]`. Posting: `!posts` (the queue; `!posts retry <number>` for a failed post, `!posts confirm <number>` or `!posts repost <number>` for one that may be online), `!autopost on|off`, `!pause posting` (stops every platform at once) and `!resume posting`. Clips wait 12 hours for your answer (`approval.expire_minutes`), and the buttons keep working after a restart.
@@ -216,50 +217,29 @@ Recording is a stream copy, so the CPU cost per stream is low. Bandwidth is roug
 
 ```
 clipforge/
-├── cli.py               Typer CLI: setup, doctor, start, replay, longcut, watchlist verify
-├── supervisor.py        Top-level orchestration: sessions, priority job queue, worker pool, stats
-├── session.py           One live stream: recorder + chat + viewer clips, feeding the gate
-├── gate.py              Detector and evidence rules, shared by live and replay
-├── testset.py           Picks and splits the moments to label
-├── label.py             The labeling page (`clipforge label`)
-├── evaluate.py          Precision, recall and cost against the labels (`clipforge eval`)
-├── capture.py           streamlink → ffmpeg ring buffer on a wall clock; stall detection
-├── chat.py              Twitch IRC, Kick websocket, YouTube chat readers
-├── signals.py           Chat filtering, robust z-scores, hype fusion
-├── detect.py            Moment state machine and threshold calibration
-├── live_transcript.py   Rolling transcript, speech cues, low-priority GPU transcriber
-├── watch/               Platform API clients, watchlist and discovery scheduling
-├── pipeline/
-│   ├── process.py       Moment → finished clip, end to end
-│   ├── transcribe.py    faster-whisper with GPU priority and CPU fallback
-│   ├── rank.py          Multimodal AI editor, JSON validation, no verdict without frames
-│   ├── look.py          What must stay visible when the clip is cropped
-│   ├── package.py       Hook, title, caption and hashtags, checked in code
-│   ├── window.py        Word-aligned cut selection
-│   └── quality.py       Frozen/black screen and silence checks
-├── render/
-│   ├── edit.py          Pure edit planner: jump cuts, cold open, zoom; caption remapping
-│   ├── framing.py       Bars around the picture, crop position, choice of layout
-│   ├── facecam.py       Faces and the webcam's real border (YuNet, OpenCV)
-│   ├── captions.py      ASS karaoke captions, hook and context cards
-│   ├── compose.py       Framing, edit, text, render and check of one clip
-│   ├── check.py         Automatic checks of the finished clip
-│   └── render.py        Layouts and the single-graph ffmpeg renderer
-├── approve.py           Discord bot: review buttons, trims, re-layout, commands
-├── dashboard.py         FastAPI local dashboard
-├── db.py                SQLite (WAL) storage with migrations
-├── longcut.py           Multi-clip compilations
-├── publish.py           Posting bundles
-├── posting.py           Posting queue, auto-post mode, its limits and its safety lock
-├── stats.py             Clip quality from your decisions (`clipforge stats`, dashboard)
-├── health.py            Do the accounts work, and what waits for you (`clipforge doctor`)
-├── popular.py           Parts of a VOD, and the moments its viewers liked
-├── youtube.py           YouTube Data API upload
-└── instagram.py         Instagram Reels publishing
-config/                  All settings, documented in place
-tests/                   pytest suite, including real ffmpeg renders on synthetic video
-docs/                    Install guide and architecture notes
+├── cli.py            Every `clipforge ...` command
+├── supervisor.py     The running app: sessions, job queue, workers, Discord commands
+├── config.py         Reads config/ and .env
+├── db.py             SQLite storage
+├── health.py         Do the accounts work?
+├── watch/            Who is live (Twitch, Kick, YouTube)
+├── capture/          Record video, read chat, listen to speech
+├── detect/           Notice that something happened: signals, peaks, evidence
+├── pipeline/         From a moment to a finished clip: words, AI judge, title, taste
+├── render/           The vertical video: layout, cuts, captions, final check
+├── review/           Discord bot and dashboard
+├── posting/          Posting queue, YouTube, Instagram, files for posting by hand
+├── old_videos/       Clips from VODs and files
+├── measure/          Labels, tests on real moments, statistics
+├── prompts/          What the AI is told
+├── models/           The face finder
+└── util/             ffmpeg, logging, retries
+config/               All settings, documented in place
+tests/                pytest suite, including real ffmpeg renders on synthetic video
+docs/                 Code map, install guide, architecture notes
 ```
+
+**[docs/CODE_MAP.md](docs/CODE_MAP.md)** explains every folder and says where to look when something breaks.
 
 ## Testing
 
@@ -268,7 +248,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite has 620 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
+The suite has 624 tests. The pure logic (signal statistics, detector state machine, evidence rules, edit planner, caption remapping, framing detection, prompt construction, JSON parsing) is tested directly. The ffmpeg paths are tested against synthetic video generated on the fly: recording segments, keyframe motion, quiet-interval detection, every layout, multi-piece edits, bar cropping, and the fallback when a fast seek misses every keyframe. External services (LLM, Discord, platform APIs) are replaced with fakes, including a model that fails on images, to test that later calls still get them. Render-heavy tests skip themselves when ffmpeg is not installed.
 
 ## Limitations and roadmap
 
@@ -276,7 +256,7 @@ The suite has 620 tests. The pure logic (signal statistics, detector state machi
 - Posting to TikTok, Facebook and X is manual from the bundle. YouTube uploads use `publish.youtube_privacy` (private as shipped). Instagram has no private option, so auto-posts skip it until the 27 of 30 is reached.
 - Transcription and captions are English-first. Whisper supports other languages through `transcribe.language`.
 - The AI's score does not predict the owner's taste yet: 57% where a coin gives 50%, on 21 decisions. Auto-post is therefore off.
-- When two people sit far apart, the whole screen shows. Cropping to the speaker was tried on real footage and was not reliable (docs/AUDIT.md).
+- When two people sit far apart, the whole screen shows. Cropping to the speaker was tried on real footage and was not reliable (docs/history/AUDIT.md).
 - Planned: per-streamer taste profiles, A/B titles from posting analytics, and multi-GPU job routing.
 
 Clips are made from other creators' streams. Follow each platform's terms and the creators' wishes when you post.

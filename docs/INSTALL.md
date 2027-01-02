@@ -188,7 +188,7 @@ This is optional. Uploads are **private** as shipped, so you can check the first
 2. Under **OAuth consent screen**, choose **External** and add your own Google account as a **test user**.
 3. Under **Credentials**, create an **OAuth client ID** of type **Desktop app** and download the JSON.
 4. Save it as `config/youtube_client_secret.json` (git ignores it).
-5. Run `clipforge youtube-connect` and allow access in the browser that opens. It asks to upload, and to read, which is how ClipForge sees whether YouTube accepted a video. Without the read permission uploads still work, but a refused video is not noticed.
+5. Run `clipforge youtube-connect` and allow access in the browser that opens. It asks to upload, and to read, which is how ClipForge sees whether YouTube accepted a video. Without the read permission uploads still work, but a refused video is not noticed. Clips you approved before this are not sent by themselves: `clipforge upload` lists them, and `clipforge upload --all` sends them.
 
 While the consent screen is in Testing mode, the login expires every 7 days; `clipforge doctor` warns two days ahead. Publishing the consent screen (**Publish app**) removes that limit; connect again afterwards. A project may upload 100 videos a day.
 

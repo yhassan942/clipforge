@@ -1,5 +1,7 @@
 # Audit, 2026-12-27
 
+File names are from before the code was sorted into folders. [The code map](../CODE_MAP.md) has today's.
+
 What ClipForge really does today, checked against the brief. "Public" is commit `bd370ca` on GitHub, which the brief was
 written from. "Local" is the `quality-upgrade` branch, 23 commits later. All 571 tests passed at the start.
 

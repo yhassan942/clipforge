@@ -1,6 +1,6 @@
 # Upgrade status
 
-**Current stage:** upgrade brief of 2026-12-27 built, see [CHANGES.md](CHANGES.md). 620 tests pass. **Instagram not connected yet**,
+**Current stage:** upgrade brief of 2026-12-27 built, see [the change list](CHANGES_2026-12-27.md). 620 tests pass. **Instagram not connected yet**,
 YouTube needs a new login for its status check. Stage 3 closed by the owner with its **target not met**.
 ## Stage 5 (captions, fillers, posts; `clipforge samples`, repeat runs $0)
 - Owner would post 10 of 10 samples: 7 at first, the other 3 after fixes built on those same samples.
